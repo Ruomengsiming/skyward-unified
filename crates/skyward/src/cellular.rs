@@ -286,7 +286,14 @@ fn note(line: &str) {
     if !RUNNING.load(Ordering::Relaxed) || line.len() > 120 {
         return;
     }
-    SNAPSHOT.lock().unwrap_or_else(|e| e.into_inner()).message = line.to_string();
+    let mut held = SNAPSHOT.lock().unwrap_or_else(|e| e.into_inner());
+    // A session that is dialling again keeps the line that says which attempt
+    // it is on and why the call went: that is what the pages show under
+    // `reconnecting`, and a step of the bring-up says less than it.
+    if held.state == "reconnecting" {
+        return;
+    }
+    held.message = line.to_string();
 }
 
 /// Say one line of the run in the kernel's log alone, for the detail a step
@@ -4159,7 +4166,13 @@ pub struct View {
     /// The kernel holds the call's link with an address on it.
     pub connected: bool,
     /// The phase the run is in: `off`, `starting`, `connecting`,
-    /// `pin_required`, `puk_required`, `blocked`, `connected` or `failed`.
+    /// `pin_required`, `puk_required`, `blocked`, `connected`, `reconnecting`
+    /// or `failed`.
+    ///
+    /// `reconnecting` is a call that went while it was held — the modem
+    /// restarted itself, or its link was taken away — and is being dialled
+    /// again: the message says which attempt it is on and what the kernel
+    /// said of the call's going.
     pub state: String,
     /// What the run last said: its last step, or why it stopped.
     pub message: String,
@@ -4476,7 +4489,9 @@ fn wipe(text: &mut str) {
 }
 
 /// What the session thread runs: the modem up, the card ready, the call up,
-/// and the call kept until the pages ask it to stop.
+/// and the call kept — dialled again, up to [`RECONNECT_TRIES`] times in a row,
+/// when the modem restarts itself or takes the call's link away — until the
+/// pages ask it to stop.
 fn hold_session(modem: Modem, subscription: u8, apn: Option<String>, rx: Receiver<Command>) {
     let mut view = View {
         available: true,
@@ -4489,7 +4504,7 @@ fn hold_session(modem: Modem, subscription: u8, apn: Option<String>, rx: Receive
     // The modem, by the steps a run of the CLI takes: all of them are
     // idempotent, so a modem an earlier run brought up is found and left as it
     // is.
-    let services = match bring_up(&modem) {
+    let mut services = match bring_up(&modem) {
         Ok(services) => services,
         Err(e) => return failed(view, &e),
     };
@@ -4500,7 +4515,7 @@ fn hold_session(modem: Modem, subscription: u8, apn: Option<String>, rx: Receive
     // The card the call is bound to has to be ready, and one that wants its
     // PIN, its PUK or that is blocked is the user's to answer: the pages show
     // it while this waits, and a PIN typed there comes in here.
-    let Some(slot) = await_card(&services, subscription, &mut view, &rx) else {
+    let Some(mut slot) = await_card(&services, subscription, &mut view, &rx, false) else {
         return ended(view);
     };
     view.cards = card_views(&services, None, None);
@@ -4508,29 +4523,34 @@ fn hold_session(modem: Modem, subscription: u8, apn: Option<String>, rx: Receive
     // that the name the call is dialled on is the card's own and not what was
     // said of where it was found.
     let mut named = apn.filter(|named| !named.is_empty());
+    // How many times in a row the call has been dialled again since one was
+    // last up for longer than [`RECONNECT_FRESH`]. The count is kept here and
+    // not in the wait of [`reconnect`] so that a call that keeps coming up and
+    // going again counts as one modem that cannot hold a call.
+    let mut tried: u32 = 0;
     loop {
-        view.state = String::from("connecting");
+        view.state = String::from(if tried == 0 { "connecting" } else { "reconnecting" });
         view.enabled = true;
         view.pin_needed = None;
         publish(&view);
-        if let Err(e) = bind(&services, u32::from(slot)) {
-            return failed(view, &e);
-        }
-        let apn = match named.clone() {
-            Some(named) => named,
-            None => match resolve_apn(&services) {
-                Ok(found) => bare_apn(&found),
-                Err(e) => return failed(view, &e),
-            },
-        };
-        // The name the user gave, if any, is what the pages name as theirs;
-        // the one dialled is the card's own where none was given.
-        view.effective_apn = apn.clone();
-        view.cards = card_views(&services, Some(slot), Some(&network_read(&services)));
-        publish(&view);
-        let held = match connect(&modem, None, Some(&apn), u32::from(slot), None, false, false) {
+        let held = match dial_call(&modem, &services, slot, named.as_deref(), &mut view) {
             Ok(held) => held,
-            Err(e) => return failed(view, &e),
+            // A call that cannot be dialled at all ends the session as it
+            // always has. One that is being dialled again counts against the
+            // retries, and is tried again after the wait.
+            Err(e) if tried == 0 => return failed(view, &e),
+            Err(e) => {
+                let why = format!("the call could not be dialled: {e:#}");
+                match reconnect(&modem, subscription, &mut view, &rx, &mut tried, &mut named, why) {
+                    Ok(Retried::Up { services: fresh, slot: fresh_slot }) => {
+                        services = fresh;
+                        slot = fresh_slot;
+                        continue;
+                    }
+                    Ok(Retried::Stopped) => return ended(view),
+                    Err(e) => return failed(view, &e),
+                }
+            }
         };
         // Up: what the call was given, and the card it is on.
         let (interface, address) = current_link(&modem.interface_prefix);
@@ -4544,11 +4564,12 @@ fn hold_session(modem: Modem, subscription: u8, apn: Option<String>, rx: Receive
         view.cards = card_views(&held.services, Some(slot), Some(&network_read(&held.services)));
         publish(&view);
         tell(String::new());
+        let up_since = Instant::now();
         // Keep the call until the pages ask it to stop, reading the link and
         // the cards again as it stands: the card can be taken out, and the
-        // link can go while the modem still holds the call.
-        let again;
-        loop {
+        // link can go while the modem still holds the call — which is what a
+        // modem that restarts itself leaves behind.
+        let again = loop {
             match rx.recv_timeout(SESSION_POLL) {
                 Ok(Command::Stop) | Err(RecvTimeoutError::Disconnected) => {
                     drop(held);
@@ -4567,33 +4588,263 @@ fn hold_session(modem: Modem, subscription: u8, apn: Option<String>, rx: Receive
                     // The name the user gave, which the pages name as theirs
                     // while the call is dialled again on it.
                     view.apn = next.clone();
-                    again = Some(next);
-                    break;
+                    break Again::Apn(next);
                 }
                 Err(RecvTimeoutError::Timeout) => {}
             }
+            // Whether the call is still there is looked at before the cards
+            // are read: the two readings it is made of are files the kernel
+            // keeps, while a card read is a request the modem answers, and a
+            // modem that has gone answers none.
+            if let Some(why) = call_lost(&modem) {
+                break Again::Went(why);
+            }
             let (interface, address) = current_link(&modem.interface_prefix);
             view.cards = card_views(&held.services, Some(slot), Some(&network_read(&held.services)));
-            if address.is_none() {
-                // The call is gone from the kernel: nothing to keep any more.
-                drop(held);
-                view.connected = false;
-                view.state = String::from("failed");
-                view.interface = None;
-                view.address = None;
-                view.dns.clear();
-                publish(&view);
-                tell(String::from("the call's link is gone from the kernel, so the call is not up any more"));
-                return ended_after_failure(view);
-            }
             view.interface = interface;
             view.address = address;
             publish(&view);
-        }
-        // Another APN: the call this one holds goes, and the next is dialled.
+        };
+        // The client that held the call goes with it, and the link it made is
+        // taken away where the kernel still has one: what is dialled next is
+        // dialled on a modem that runs again, from nothing left over.
         drop(held);
         let _ = rmnet::delete_link(LINK);
-        named = again;
+        view.connected = false;
+        view.interface = None;
+        view.address = None;
+        view.dns.clear();
+        publish(&view);
+        match again {
+            // Another APN: the call this one holds goes, and the next is
+            // dialled on the name the user gave. That is not a retry — the
+            // call was let go on purpose — so a dial that fails after it is
+            // the first dial of a new call.
+            Again::Apn(next) => {
+                named = Some(next);
+                tried = 0;
+            }
+            Again::Went(why) => {
+                // A call that was up for long enough is one the modem held:
+                // its going is a new incident, and the retries count from
+                // there rather than against the last one.
+                if up_since.elapsed() >= RECONNECT_FRESH {
+                    tried = 0;
+                }
+                match reconnect(&modem, subscription, &mut view, &rx, &mut tried, &mut named, why) {
+                    Ok(Retried::Up { services: fresh, slot: fresh_slot }) => {
+                        services = fresh;
+                        slot = fresh_slot;
+                    }
+                    Ok(Retried::Stopped) => return ended(view),
+                    Err(e) => return failed(view, &e),
+                }
+            }
+        }
+    }
+}
+
+/// How many times in a row a call that went is dialled again before the
+/// session gives up: a modem that cannot hold a call is said as one rather
+/// than waited on for ever.
+const RECONNECT_TRIES: u32 = 5;
+/// How long the session waits before the first of those attempts, and how long
+/// the longest wait between them is: each wait is twice the one before it.
+const RECONNECT_FIRST: Duration = Duration::from_secs(2);
+const RECONNECT_MOST: Duration = Duration::from_secs(30);
+/// How long a call has to have been up before its going counts as a new
+/// incident rather than another round of the one it was dialled again for.
+const RECONNECT_FRESH: Duration = Duration::from_secs(60);
+
+/// The wait before the attempt after `tried` attempts that did not make it:
+/// 2, 4, 8, 16 and 30 s, and 30 s for every one after that.
+fn reconnect_wait(tried: u32) -> Duration {
+    let doubled = RECONNECT_FIRST.as_secs().saturating_mul(1u64 << tried.min(4));
+    Duration::from_secs(doubled.min(RECONNECT_MOST.as_secs()))
+}
+
+/// Why the call that was held is being dialled again.
+enum Again {
+    /// The pages named another APN for it: the call goes, and the next is
+    /// dialled on the new name at once.
+    Apn(String),
+    /// The call went, and this is what the kernel said of it.
+    Went(String),
+}
+
+/// What became of the attempts to have the call up again.
+enum Retried {
+    /// The modem is up on these services and this card: the call is to be
+    /// dialled on them.
+    Up { services: Services, slot: u8 },
+    /// The pages asked the session to stop.
+    Stopped,
+}
+
+/// What a wait on the pages' commands came to.
+enum Waited {
+    /// The wait ran out with nothing asked.
+    Nothing,
+    /// The pages named another APN, which the next attempt is dialled on.
+    Apn(String),
+    /// The pages asked the session to stop.
+    Stop,
+}
+
+/// Bind the data path to the card, read the APN the call is dialled on and
+/// start the call: everything between the card being ready and the call being
+/// up, as one step, so that a session dialling again after the modem restarted
+/// runs exactly what the first dial ran.
+fn dial_call(modem: &Modem, services: &Services, slot: u8, named: Option<&str>, view: &mut View) -> Result<Held> {
+    bind(services, u32::from(slot))?;
+    let apn = match named {
+        Some(named) => named.to_string(),
+        None => bare_apn(&resolve_apn(services)?),
+    };
+    // The name the user gave, if any, is what the pages name as theirs;
+    // the one dialled is the card's own where none was given.
+    view.effective_apn = apn.clone();
+    view.cards = card_views(services, Some(slot), Some(&network_read(services)));
+    publish(view);
+    connect(modem, None, Some(&apn), u32::from(slot), None, false, false)
+}
+
+/// Have the call up again after it went: the modem brought up again, the card
+/// waited for and the services looked up again, up to [`RECONNECT_TRIES`]
+/// times in a row, each after a wait that grows from [`RECONNECT_FIRST`] to
+/// [`RECONNECT_MOST`].
+///
+/// `tried` is how many attempts in a row have been made already, and is
+/// counted on for each one; `named` is the APN the pages have named, which an
+/// `Apn` sent during the wait is put into; `why` is what the attempt before
+/// this one came to, which is what the pages are told while this one waits.
+///
+/// The bring-up is the run's own, and that is what makes it safe to run again:
+/// the firmware's mount, the staging folder, the programs and the modules are
+/// all found and left as they are, and what a modem's restart actually leaves
+/// behind — the services' ports, the IPA's link, the card, the call — is what
+/// is made again. A modem that is still coming back from its own restart is
+/// waited for first, since telling a crashed subsystem to start is not what
+/// its own recovery is waiting for.
+fn reconnect(
+    modem: &Modem,
+    subscription: u8,
+    view: &mut View,
+    rx: &Receiver<Command>,
+    tried: &mut u32,
+    named: &mut Option<String>,
+    why: String,
+) -> Result<Retried> {
+    let mut last = why;
+    while *tried < RECONNECT_TRIES {
+        let attempt = *tried + 1;
+        let wait = reconnect_wait(*tried);
+        view.state = String::from("reconnecting");
+        view.connected = false;
+        view.interface = None;
+        view.address = None;
+        view.dns.clear();
+        view.pin_needed = None;
+        publish(view);
+        tell(format!(
+            "reconnecting: attempt {attempt} of {RECONNECT_TRIES} in {} s, because {last}",
+            wait.as_secs()
+        ));
+        match wait_for(rx, wait) {
+            Waited::Stop => return Ok(Retried::Stopped),
+            Waited::Apn(next) => *named = Some(next),
+            Waited::Nothing => {}
+        }
+        *tried = attempt;
+        let at = instance(&modem.remoteproc).ok();
+        let brought = wait_running(at.as_deref(), STARTING)
+            .and_then(|_| bring_up(modem))
+            .and_then(|services| online(&services).map(|_| services));
+        match brought {
+            Ok(services) => {
+                let Some(slot) = await_card(&services, subscription, view, rx, true) else {
+                    return Ok(Retried::Stopped);
+                };
+                view.state = String::from("reconnecting");
+                tell(format!(
+                    "reconnecting: attempt {attempt} of {RECONNECT_TRIES} brought the modem up, so the call is dialled again"
+                ));
+                return Ok(Retried::Up { services, slot });
+            }
+            Err(e) => last = format!("{e:#}"),
+        }
+    }
+    bail!(
+        "the call went and was not brought back in {RECONNECT_TRIES} attempts in a row; the last attempt failed with: {last}"
+    )
+}
+
+/// Whether the call the session holds is still up, and what the kernel said
+/// where it is not.
+///
+/// Two readings, and both are files the kernel keeps rather than a request to
+/// the modem:
+///
+/// * the links under the modem's prefix, as [`current_link`] reads them. This
+///   is the reading the firmware's own assert leaves behind: `rmnet_ipa
+///   unregister_netdev` takes the data interface out from under the call, and
+///   nothing this side does brings the interface back but a fresh dial on a
+///   modem that runs again.
+/// * the subsystem's own state, read where its node is there to be read. It
+///   leaves `running` as the modem restarts itself, and a call dialled on top
+///   of a modem that is not `running` fails at the registration gate, so
+///   seeing it here saves a dial that cannot start.
+///
+/// The modem's counters are not read for this: that is a request, and a reply
+/// that is merely slow would look like a modem that went, while the two
+/// readings above cannot be late.
+fn call_lost(modem: &Modem) -> Option<String> {
+    let (interface, address) = current_link(&modem.interface_prefix);
+    // The link that carries an address, where one does: a link under the
+    // prefix with no address on it is a call that is not up either.
+    let carrying = address.and(interface);
+    let node = instance(&modem.remoteproc)
+        .ok()
+        .map(|at| subsystem_state(Some(&at)).unwrap_or_else(|| String::from("a state that cannot be read")));
+    gone(carrying.as_deref(), node.as_deref())
+}
+
+/// Why the call is taken to have gone, out of the readings [`call_lost`] makes
+/// of it: none where both of them say it is still there.
+///
+/// `interface` is the link under the modem's prefix that carries an address,
+/// where one does, and `node` is what the modem's subsystem says of itself,
+/// where its node can be read at all.
+fn gone(interface: Option<&str>, node: Option<&str>) -> Option<String> {
+    let Some(interface) = interface else {
+        return Some(String::from("no link under the modem's prefix carries an address, so the call is gone from the kernel"));
+    };
+    match node {
+        Some(state) if state != "running" => {
+            Some(format!("{interface} still carries an address, but the modem's subsystem says {state} instead of running"))
+        }
+        _ => None,
+    }
+}
+
+/// Wait `wait` on the commands the pages send, so that a session waiting to
+/// dial again stops as soon as it is asked to rather than when the wait runs
+/// out, and so that an APN named meanwhile is dialled on the next attempt.
+fn wait_for(rx: &Receiver<Command>, wait: Duration) -> Waited {
+    let until = Instant::now() + wait;
+    let mut named = None;
+    loop {
+        match rx.recv_timeout(until.saturating_duration_since(Instant::now())) {
+            Ok(Command::Stop) | Err(RecvTimeoutError::Disconnected) => return Waited::Stop,
+            Ok(Command::Apn(next)) => named = Some(next),
+            Ok(Command::Verify { .. }) => {
+                // A PIN needs a client to send it on, and the session holds
+                // none while the modem is being brought up again: the card is
+                // the reconnect's to wait through.
+                tell(String::from("the PIN was not sent: the modem is being brought up again"));
+            }
+            Err(RecvTimeoutError::Timeout) => return named.map_or(Waited::Nothing, Waited::Apn),
+        }
     }
 }
 
@@ -4604,7 +4855,15 @@ fn hold_session(modem: Modem, subscription: u8, apn: Option<String>, rx: Receive
 /// pages asked the call to stop: the two cards are looked at together, and a
 /// card that will not serve the call does not hold it up while the other one
 /// is ready.
-fn await_card(services: &Services, subscription: u8, view: &mut View, rx: &Receiver<Command>) -> Option<u8> {
+///
+/// `reconnecting` says this wait is the one of a call that is being dialled
+/// again: a card that is not ready yet then keeps the pages on `reconnecting`
+/// rather than going back to `starting`, which the pages would show as a run
+/// that had just been asked for, and the line that says which attempt it is on
+/// is left as it is.
+fn await_card(services: &Services, subscription: u8, view: &mut View, rx: &Receiver<Command>, reconnecting: bool) -> Option<u8> {
+    // How the wait says it is still waiting, where the card is not ready yet.
+    let waiting = if reconnecting { "reconnecting" } else { "starting" };
     loop {
         match card_status(services) {
             Ok(cards) => {
@@ -4629,7 +4888,7 @@ fn await_card(services: &Services, subscription: u8, view: &mut View, rx: &Recei
                         view.pin_needed = Some(PinNeeded { slot: subscription, retries: tries_of(&cards, subscription).map(u32::from), blocked: true, puk: false });
                     }
                     Pick::Wait => {
-                        view.state = String::from("starting");
+                        view.state = String::from(waiting);
                         view.pin_needed = None;
                     }
                 }
@@ -4638,9 +4897,11 @@ fn await_card(services: &Services, subscription: u8, view: &mut View, rx: &Recei
             // in the middle of its own reset answers none, and the look after
             // this one is what says whether the card is there.
             Err(e) => {
-                view.state = String::from("starting");
+                view.state = String::from(waiting);
                 view.pin_needed = None;
-                tell(format!("{e:#}"));
+                if !reconnecting {
+                    tell(format!("{e:#}"));
+                }
             }
         }
         publish(view);
@@ -4671,14 +4932,6 @@ fn ended(mut view: View) {
     view.dns.clear();
     publish(&view);
     tell(String::new());
-}
-
-/// The call went while it was being kept: it is not asked for again by itself,
-/// and what went is what the pages show.
-fn ended_after_failure(mut view: View) {
-    view.enabled = false;
-    view.pin_needed = None;
-    publish(&view);
 }
 
 /// The session stopped on an error: what went wrong is what the pages show
@@ -4975,6 +5228,26 @@ mod tests {
             assert!(said.contains(want), "{said}");
             assert!(!said.contains("the card is changed"), "{said}");
         }
+    }
+
+    #[test]
+    fn a_call_that_went_is_dialled_again_after_waits_that_grow_to_thirty_seconds() {
+        let waits: Vec<u64> = (0..6).map(|tried| reconnect_wait(tried).as_secs()).collect();
+        assert_eq!(waits, [2, 4, 8, 16, 30, 30], "the first wait is 2 s, each one after it is twice the one before, and none is longer than 30 s");
+        assert_eq!(RECONNECT_TRIES, 5, "five attempts in a row, and the waits above are what is waited before each of them");
+    }
+
+    #[test]
+    fn the_call_is_taken_to_have_gone_when_its_link_goes_or_the_modem_leaves_running() {
+        assert!(gone(Some(LINK), Some("running")).is_none(), "a link with an address on it and a modem that runs is a call that is up");
+        assert!(gone(Some(LINK), None).is_none(), "a kernel with no node to read says nothing of the modem, so the link decides alone");
+        let crashed = gone(Some(LINK), Some("crashed")).expect("a modem that left running is one that restarted");
+        assert!(crashed.contains("crashed"), "what the subsystem says is said: {crashed}");
+        assert!(crashed.contains(LINK), "the link that is still there is named: {crashed}");
+        let lost = gone(None, Some("running")).expect("no link with an address on it is no call, whatever the modem says");
+        assert!(lost.contains("no link"), "the reading that says it is named: {lost}");
+        let unread = gone(Some(LINK), Some("a state that cannot be read")).expect("a node that stops answering is a modem that went");
+        assert!(unread.contains("cannot be read"), "{unread}");
     }
 
     #[test]

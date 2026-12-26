@@ -557,7 +557,7 @@ pub fn sukisu(cx: &Ctx) -> Frame {
         other => {
             let mut row = Row::new(l.pick(texts::sukisu::CHECK));
             if !s.online() {
-                row = row.subtitle(l.pick(texts::update::WLAN_FIRST));
+                row = row.subtitle(l.pick(texts::update::NO_NETWORK));
             }
             let check = widgets::list(&mut c, t, f, actions_bottom, &[row]);
             out.extend(hits(&check.rows, &[Action::CheckSukiSU]));
@@ -755,7 +755,7 @@ pub fn magisk(cx: &Ctx) -> Frame {
         other => {
             let mut row = Row::new(l.pick(texts::magisk::CHECK));
             if !s.online() {
-                row = row.subtitle(l.pick(texts::update::WLAN_FIRST));
+                row = row.subtitle(l.pick(texts::update::NO_NETWORK));
             }
             let check = widgets::list(&mut c, t, f, y, &[row]);
             out.extend(hits(&check.rows, &[Action::CheckMagisk]));
@@ -3004,7 +3004,7 @@ fn online(c: &mut Canvas, cx: &Ctx, y: f32, out: &mut Vec<Hit>) -> f32 {
         other => {
             let mut row = Row::new(l.pick(texts::update::CHECK));
             if !s.online() {
-                row = row.subtitle(l.pick(texts::update::WLAN_FIRST));
+                row = row.subtitle(l.pick(texts::update::NO_NETWORK));
             }
             let check = widgets::list(c, t, f, y, &[row]);
             out.extend(hits(&check.rows, &[Action::CheckUpdate]));
@@ -3058,7 +3058,7 @@ fn online(c: &mut Canvas, cx: &Ctx, y: f32, out: &mut Vec<Hit>) -> f32 {
             let sub = if !s.data.storage_open() {
                 Some(l.pick(texts::decrypt::NEEDED))
             } else if !s.online() {
-                Some(l.pick(texts::update::WLAN_FIRST))
+                Some(l.pick(texts::update::NO_NETWORK))
             } else {
                 had.as_deref()
             };
@@ -3125,7 +3125,7 @@ fn skyward_online(c: &mut Canvas, cx: &Ctx, y: f32, out: &mut Vec<Hit>) -> f32 {
         other => {
             let mut row = Row::new(l.pick(texts::update::CHECK));
             if !s.online() {
-                row = row.subtitle(l.pick(texts::update::WLAN_FIRST));
+                row = row.subtitle(l.pick(texts::update::NO_NETWORK));
             }
             let check = widgets::list(c, t, f, y, &[row]);
             out.extend(hits(&check.rows, &[Action::CheckSkyward]));
@@ -3202,7 +3202,7 @@ fn skyward_online(c: &mut Canvas, cx: &Ctx, y: f32, out: &mut Vec<Hit>) -> f32 {
             }
             let mut row = Row::new(l.pick(texts::skyward_update::DOWNLOAD_AND_UPDATE));
             if !s.online() {
-                row = row.subtitle(l.pick(texts::update::WLAN_FIRST));
+                row = row.subtitle(l.pick(texts::update::NO_NETWORK));
             }
             let update = widgets::list(c, t, f, y + gap, &[row]);
             out.extend(hits(&update.rows, &[Action::UpdateSkyward]));

@@ -54,7 +54,8 @@ pub struct Cellular {
     pub enabled: bool,
     pub connected: bool,
     /// The phase the run is in: `off`, `starting`, `connecting`,
-    /// `pin_required`, `puk_required`, `blocked`, `connected` or `failed`.
+    /// `pin_required`, `puk_required`, `blocked`, `connected`, `reconnecting`
+    /// or `failed`.
     pub state: String,
     /// What the run last said: its last step, or why it stopped.
     pub message: String,
@@ -170,6 +171,7 @@ impl Cellular {
             "pin_required" => said::PIN_REQUIRED,
             "puk_required" => said::PUK_REQUIRED,
             "blocked" => said::BLOCKED,
+            "reconnecting" => said::RECONNECTING,
             "failed" => said::FAILED,
             _ => return None,
         }))
@@ -193,9 +195,10 @@ impl Cellular {
     }
 
     /// Whether the runtime's own words say something the pages cannot: why it
-    /// stopped.
+    /// stopped, or — while a call that went is being dialled again — which
+    /// attempt it is on and what the kernel said of the call's going.
     pub fn complains(&self) -> bool {
-        !self.message.is_empty() && matches!(self.state.as_str(), "failed" | "pin_required" | "puk_required" | "blocked")
+        !self.message.is_empty() && matches!(self.state.as_str(), "failed" | "pin_required" | "puk_required" | "blocked" | "reconnecting")
     }
 
     /// Where the APN the page names came from, in the pages' words: the name
