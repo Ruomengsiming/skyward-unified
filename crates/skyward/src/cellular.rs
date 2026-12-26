@@ -4227,6 +4227,17 @@ const DEVICE_CONFIG: &str = "/skyward/device.toml";
 /// How often the session looks again at the cards while it waits for one to be
 /// ready, and at the link while the call is up.
 const SESSION_POLL: Duration = Duration::from_secs(2);
+/// How long a call waits for the card the user chose before it goes on the
+/// other one: a card being read, or one whose PIN is being entered, comes up
+/// within this, and a phone with no card in that slot never does.
+const CHOSEN_WAIT: Duration = Duration::from_secs(25);
+/// How often a call that is up looks again at the card the user chose, so that
+/// a card that comes up after the call went on the other one takes it.
+const CHOSEN_POLL: Duration = Duration::from_secs(15);
+/// How many times in a row the call is moved to the card the user chose before
+/// it stays where it is: a card that is ready and will not hold a call is not
+/// one to keep moving to.
+const CHOSEN_TRIES: u32 = 3;
 /// The cards the modem has, by slot.
 const SLOTS: [u8; 2] = [1, 2];
 
@@ -4319,10 +4330,13 @@ fn tell(line: String) {
 /// the call until [`stop`] is called: the pages' switch turns this on.
 ///
 /// `subscription` is the card the call is for, 1 or 2, and `apn` names the call
-/// where the card's own APN is not to be read from the modem. What the run
-/// finds goes into the snapshot [`view`] reads, so the pages show it as it
-/// comes; nothing here makes a page wait.
-pub fn start(subscription: u8, apn: Option<String>) -> Result<()> {
+/// where the card's own APN is not to be read from the modem. `chosen` says
+/// the card is the one the user chose: a call is given to that card first, and
+/// moved back to it once it is ready, where a call on a card the phone went on
+/// by itself stays where it is. What the run finds goes into the snapshot
+/// [`view`] reads, so the pages show it as it comes; nothing here makes a page
+/// wait.
+pub fn start(subscription: u8, chosen: bool, apn: Option<String>) -> Result<()> {
     let modem = held_modem().context("the configuration describes no modem, so there is nothing to dial with")?;
     ensure!(SLOTS.contains(&subscription), "{subscription} is not a card's slot");
     let mut commands = COMMANDS.lock().unwrap_or_else(|e| e.into_inner());
@@ -4337,7 +4351,7 @@ pub fn start(subscription: u8, apn: Option<String>) -> Result<()> {
     *commands = Some(tx);
     RUNNING.store(true, Ordering::Relaxed);
     let started = std::thread::Builder::new().name(String::from("cellular-session")).spawn(move || {
-        hold_session(modem, subscription, apn, rx);
+        hold_session(modem, subscription, chosen, apn, rx);
         RUNNING.store(false, Ordering::Relaxed);
         *COMMANDS.lock().unwrap_or_else(|e| e.into_inner()) = None;
     });
@@ -4379,12 +4393,13 @@ const LET_GO_POLL: Duration = Duration::from_millis(100);
 
 /// Dial the call on another card: the one the session holds is let go first,
 /// since the modem carries one call at a time, and the card asked for is
-/// dialled once the session that held the modem has ended.
+/// dialled once the session that held the modem has ended. `chosen` says the
+/// card is the one the user chose, which the session that dials it is told.
 ///
 /// A session takes a moment to let the modem go, which the pages are drawn
 /// through: this works on a thread of its own, and what comes of it shows in
 /// the snapshot [`view`] reads, as everything else the session does.
-pub fn switch_card(subscription: u8, apn: Option<String>) -> Result<()> {
+pub fn switch_card(subscription: u8, chosen: bool, apn: Option<String>) -> Result<()> {
     ensure!(SLOTS.contains(&subscription), "{subscription} is not a card's slot");
     let started = std::thread::Builder::new().name(String::from("cellular-switch")).spawn(move || {
         if let Err(e) = let_go() {
@@ -4393,7 +4408,7 @@ pub fn switch_card(subscription: u8, apn: Option<String>) -> Result<()> {
             return;
         }
         told(&format!("dialling the call on the card in slot {subscription}"));
-        if let Err(e) = start(subscription, apn) {
+        if let Err(e) = start(subscription, chosen, apn) {
             failed(view(), &e);
         }
     });
@@ -4417,15 +4432,16 @@ fn let_go() -> Result<()> {
 }
 
 /// Dial the call on another APN: one that is up is dialled again on it, and
-/// with nothing dialling the name is kept for the next call.
-pub fn set_apn(subscription: u8, apn: String) -> Result<()> {
+/// with nothing dialling the name is kept for the next call. `chosen` says the
+/// card is the one the user chose, which a call started here is told.
+pub fn set_apn(subscription: u8, chosen: bool, apn: String) -> Result<()> {
     SNAPSHOT.lock().unwrap_or_else(|e| e.into_inner()).apn = apn.clone();
     let commands = COMMANDS.lock().unwrap_or_else(|e| e.into_inner());
     match commands.as_ref() {
         Some(tx) => tx.send(Command::Apn(apn)).map_err(|_| anyhow!("the session that held the modem is gone")).map(|_| ()),
         None => {
             drop(commands);
-            start(subscription, Some(apn))
+            start(subscription, chosen, Some(apn))
         }
     }
 }
@@ -4492,7 +4508,13 @@ fn wipe(text: &mut str) {
 /// and the call kept — dialled again, up to [`RECONNECT_TRIES`] times in a row,
 /// when the modem restarts itself or takes the call's link away — until the
 /// pages ask it to stop.
-fn hold_session(modem: Modem, subscription: u8, apn: Option<String>, rx: Receiver<Command>) {
+///
+/// `chosen` says the card is the one the user chose, which is theirs to have:
+/// the call is given to it first, waited for through [`CHOSEN_WAIT`] before
+/// the other card takes it, and moved back to it once it is ready where the
+/// call went on the other one — as often as [`CHOSEN_TRIES`] in a row while a
+/// call on it does not stay up for [`RECONNECT_FRESH`].
+fn hold_session(modem: Modem, subscription: u8, chosen: bool, apn: Option<String>, rx: Receiver<Command>) {
     let mut view = View {
         available: true,
         enabled: true,
@@ -4515,9 +4537,22 @@ fn hold_session(modem: Modem, subscription: u8, apn: Option<String>, rx: Receive
     // The card the call is bound to has to be ready, and one that wants its
     // PIN, its PUK or that is blocked is the user's to answer: the pages show
     // it while this waits, and a PIN typed there comes in here.
-    let Some(mut slot) = await_card(&services, subscription, &mut view, &rx, false) else {
+    let Some(settled) = await_card(&services, subscription, chosen, &mut view, &rx, false) else {
         return ended(view);
     };
+    let mut slot = settled.slot;
+    // What is to be said of how the call came to be on this card, where it is
+    // worth saying: the card the user chose was not ready, so the call went on
+    // the other one. It is said once the call is up, which is where the pages
+    // look for what the run last said.
+    let mut note = settled.said;
+    // The card the user chose, where they chose one: the call is moved back to
+    // it once it is ready.
+    let target = chosen.then_some(subscription);
+    // The card a call that was moved to the card the user chose was on before
+    // the move: a move the card does not take goes back there, rather than
+    // taking the call down with it.
+    let mut moved_from: Option<u8> = None;
     view.cards = card_views(&services, None, None);
     // The APN the card names is read once the data path is bound to it, so
     // that the name the call is dialled on is the card's own and not what was
@@ -4528,6 +4563,10 @@ fn hold_session(modem: Modem, subscription: u8, apn: Option<String>, rx: Receive
     // not in the wait of [`reconnect`] so that a call that keeps coming up and
     // going again counts as one modem that cannot hold a call.
     let mut tried: u32 = 0;
+    // How many times in a row the call has been moved to the card the user
+    // chose since one stayed up on it for [`RECONNECT_FRESH`]: a card that is
+    // ready and will not hold a call is not one to keep moving to.
+    let mut moved: u32 = 0;
     loop {
         view.state = String::from(if tried == 0 { "connecting" } else { "reconnecting" });
         view.enabled = true;
@@ -4538,13 +4577,25 @@ fn hold_session(modem: Modem, subscription: u8, apn: Option<String>, rx: Receive
             // A call that cannot be dialled at all ends the session as it
             // always has. One that is being dialled again counts against the
             // retries, and is tried again after the wait.
-            Err(e) if tried == 0 => return failed(view, &e),
+            Err(e) if tried == 0 => match moved_from.take() {
+                // The call was moved to the card the user chose and the card
+                // did not take it: it goes back to the card that carried it,
+                // which is a call that went rather than one that never came up.
+                Some(was) => {
+                    note = Some(format!("the call could not be dialled on the card chosen (slot {slot}): {e:#}; it goes back to slot {was}"));
+                    slot = was;
+                    tried = 1;
+                    continue;
+                }
+                None => return failed(view, &e),
+            },
             Err(e) => {
                 let why = format!("the call could not be dialled: {e:#}");
-                match reconnect(&modem, subscription, &mut view, &rx, &mut tried, &mut named, why) {
-                    Ok(Retried::Up { services: fresh, slot: fresh_slot }) => {
+                match reconnect(&modem, subscription, chosen, &mut view, &rx, &mut tried, &mut named, why) {
+                    Ok(Retried::Up { services: fresh, settled }) => {
                         services = fresh;
-                        slot = fresh_slot;
+                        slot = settled.slot;
+                        note = settled.said;
                         continue;
                     }
                     Ok(Retried::Stopped) => return ended(view),
@@ -4563,8 +4614,15 @@ fn hold_session(modem: Modem, subscription: u8, apn: Option<String>, rx: Receive
         view.effective_apn = held.apn.clone();
         view.cards = card_views(&held.services, Some(slot), Some(&network_read(&held.services)));
         publish(&view);
-        tell(String::new());
+        // What the run last said: nothing of its own, or the line that says
+        // the call went on the other card because the one the user chose was
+        // not ready, or that it has just moved to it.
+        tell(note.take().unwrap_or_default());
+        moved_from = None;
         let up_since = Instant::now();
+        // How long it has been since the card the user chose was last looked
+        // at while the call is up.
+        let mut looked = Instant::now();
         // Keep the call until the pages ask it to stop, reading the link and
         // the cards again as it stands: the card can be taken out, and the
         // link can go while the modem still holds the call — which is what a
@@ -4604,6 +4662,21 @@ fn hold_session(modem: Modem, subscription: u8, apn: Option<String>, rx: Receive
             view.interface = interface;
             view.address = address;
             publish(&view);
+            // The card the user chose, looked at again every [`CHOSEN_POLL`]:
+            // once it is ready and the call is on the other one, the call
+            // moves to it. The call's own reading comes first, so a modem that
+            // is not running is never read for its cards.
+            if let Some(target) = target.filter(|&target| target != slot && moved < CHOSEN_TRIES)
+                && looked.elapsed() >= CHOSEN_POLL
+            {
+                looked = Instant::now();
+                if view.cards.iter().any(|card| card.slot == target && card.state == "ready") {
+                    moved += 1;
+                    moved_from = Some(slot);
+                    note = Some(format!("the call moves to the card chosen (slot {target}), which is ready now: it was on slot {slot}"));
+                    break Again::Chosen(target);
+                }
+            }
         };
         // The client that held the call goes with it, and the link it made is
         // taken away where the kernel still has one: what is dialled next is
@@ -4615,6 +4688,15 @@ fn hold_session(modem: Modem, subscription: u8, apn: Option<String>, rx: Receive
         view.address = None;
         view.dns.clear();
         publish(&view);
+        // A call that was up for long enough on the card the user chose is one
+        // that card holds: moving to it is counted afresh from there, which is
+        // what keeps a card that comes and goes from moving the call back and
+        // forth. A call that went from that card is a new incident of its own,
+        // so the retries count from there too.
+        let held_long = up_since.elapsed() >= RECONNECT_FRESH;
+        if held_long && Some(slot) == target {
+            moved = 0;
+        }
         match again {
             // Another APN: the call this one holds goes, and the next is
             // dialled on the name the user gave. That is not a retry — the
@@ -4628,17 +4710,25 @@ fn hold_session(modem: Modem, subscription: u8, apn: Option<String>, rx: Receive
                 // A call that was up for long enough is one the modem held:
                 // its going is a new incident, and the retries count from
                 // there rather than against the last one.
-                if up_since.elapsed() >= RECONNECT_FRESH {
+                if held_long {
                     tried = 0;
                 }
-                match reconnect(&modem, subscription, &mut view, &rx, &mut tried, &mut named, why) {
-                    Ok(Retried::Up { services: fresh, slot: fresh_slot }) => {
+                match reconnect(&modem, subscription, chosen, &mut view, &rx, &mut tried, &mut named, why) {
+                    Ok(Retried::Up { services: fresh, settled }) => {
                         services = fresh;
-                        slot = fresh_slot;
+                        slot = settled.slot;
+                        note = settled.said;
                     }
                     Ok(Retried::Stopped) => return ended(view),
                     Err(e) => return failed(view, &e),
                 }
+            }
+            // The call was moved to the card the user chose: what was on the
+            // other card was let go on purpose, so it is not a call that went,
+            // and the dial that follows is the first of a new call.
+            Again::Chosen(next) => {
+                slot = next;
+                tried = 0;
             }
         }
     }
@@ -4670,13 +4760,16 @@ enum Again {
     Apn(String),
     /// The call went, and this is what the kernel said of it.
     Went(String),
+    /// The card the user chose is ready, and the call is on the other one: it
+    /// goes, and the next is dialled on the card chosen.
+    Chosen(u8),
 }
 
 /// What became of the attempts to have the call up again.
 enum Retried {
     /// The modem is up on these services and this card: the call is to be
     /// dialled on them.
-    Up { services: Services, slot: u8 },
+    Up { services: Services, settled: Settled },
     /// The pages asked the session to stop.
     Stopped,
 }
@@ -4718,6 +4811,8 @@ fn dial_call(modem: &Modem, services: &Services, slot: u8, named: Option<&str>, 
 /// counted on for each one; `named` is the APN the pages have named, which an
 /// `Apn` sent during the wait is put into; `why` is what the attempt before
 /// this one came to, which is what the pages are told while this one waits.
+/// `chosen` is passed on to the wait for the card, which gives the card the
+/// user chose its window before the other one takes the call.
 ///
 /// The bring-up is the run's own, and that is what makes it safe to run again:
 /// the firmware's mount, the staging folder, the programs and the modules are
@@ -4726,9 +4821,11 @@ fn dial_call(modem: &Modem, services: &Services, slot: u8, named: Option<&str>, 
 /// is made again. A modem that is still coming back from its own restart is
 /// waited for first, since telling a crashed subsystem to start is not what
 /// its own recovery is waiting for.
+#[allow(clippy::too_many_arguments)]
 fn reconnect(
     modem: &Modem,
     subscription: u8,
+    chosen: bool,
     view: &mut View,
     rx: &Receiver<Command>,
     tried: &mut u32,
@@ -4762,14 +4859,14 @@ fn reconnect(
             .and_then(|services| online(&services).map(|_| services));
         match brought {
             Ok(services) => {
-                let Some(slot) = await_card(&services, subscription, view, rx, true) else {
+                let Some(settled) = await_card(&services, subscription, chosen, view, rx, true) else {
                     return Ok(Retried::Stopped);
                 };
                 view.state = String::from("reconnecting");
                 tell(format!(
                     "reconnecting: attempt {attempt} of {RECONNECT_TRIES} brought the modem up, so the call is dialled again"
                 ));
-                return Ok(Retried::Up { services, slot });
+                return Ok(Retried::Up { services, settled });
             }
             Err(e) => last = format!("{e:#}"),
         }
@@ -4848,48 +4945,105 @@ fn wait_for(rx: &Receiver<Command>, wait: Duration) -> Waited {
     }
 }
 
-/// Wait for the card the call is bound to to be ready, saying what each look
-/// found in `view` and reading the PIN the pages type.
+/// Where a wait for a card settled: the slot the call goes on, and the line
+/// that says how it was arrived at where that is worth saying.
+struct Settled {
+    slot: u8,
+    /// The card the user chose was not ready, so the call goes on the other
+    /// one for now: the line that says which card was chosen, what it is in,
+    /// and which card the call went on.
+    said: Option<String>,
+}
+
+/// The other card, where it is ready, once the wait for the card the user
+/// chose is over: the slot it is in, and the line that says the card chosen
+/// was not ready and the call went on this one for now.
+///
+/// No card takes the call while the window is still open, and none does where
+/// the other card is not ready either. A phone with no card in the chosen slot
+/// has nothing to wait for, so its window ends at once.
+fn elsewhere(cards: &[Card], bound: u8, until: Instant) -> Option<(u8, String)> {
+    let other = cards.iter().find(|card| card.slot != bound && card.state == "ready")?;
+    let there = cards.iter().any(|card| card.slot == bound);
+    if there && Instant::now() < until {
+        return None;
+    }
+    Some((
+        other.slot,
+        format!(
+            "the card chosen (slot {bound}) is not ready — {} — so the call goes on slot {} for now, and moves back to slot {bound} once that card is ready",
+            cards_said(cards),
+            other.slot
+        ),
+    ))
+}
+
+/// Wait for the card the call goes on, saying what each look found in `view`
+/// and reading the PIN the pages type.
 ///
 /// It gives back the slot of the card the call goes on, and nothing where the
 /// pages asked the call to stop: the two cards are looked at together, and a
 /// card that will not serve the call does not hold it up while the other one
 /// is ready.
 ///
+/// `chosen` says the card is the one the user chose. That card is waited for
+/// through [`CHOSEN_WAIT`] before the other one takes the call, which is
+/// theirs to have: the wait says so when its window runs out, and the card
+/// the call went on instead is one the call moves back from once the chosen
+/// card is ready. Where no card was chosen the other card takes the call at
+/// once, as it always has.
+///
 /// `reconnecting` says this wait is the one of a call that is being dialled
 /// again: a card that is not ready yet then keeps the pages on `reconnecting`
 /// rather than going back to `starting`, which the pages would show as a run
 /// that had just been asked for, and the line that says which attempt it is on
 /// is left as it is.
-fn await_card(services: &Services, subscription: u8, view: &mut View, rx: &Receiver<Command>, reconnecting: bool) -> Option<u8> {
+fn await_card(services: &Services, subscription: u8, chosen: bool, view: &mut View, rx: &Receiver<Command>, reconnecting: bool) -> Option<Settled> {
     // How the wait says it is still waiting, where the card is not ready yet.
     let waiting = if reconnecting { "reconnecting" } else { "starting" };
+    // The window the card the user chose is waited through before the other
+    // one takes the call.
+    let until = Instant::now() + CHOSEN_WAIT;
     loop {
         match card_status(services) {
             Ok(cards) => {
                 view.cards = slot_views(&cards, None, None);
                 match picked(&cards, subscription) {
-                    Pick::Ready(card) => return Some(card.slot),
-                    Pick::Pin(card) => {
-                        view.state = String::from("pin_required");
-                        view.pin_needed = Some(PinNeeded {
-                            slot: card.slot,
-                            retries: Some(u32::from(card.retries)),
-                            blocked: false,
-                            puk: false,
-                        });
-                    }
-                    Pick::Puk => {
-                        view.state = String::from("puk_required");
-                        view.pin_needed = Some(PinNeeded { slot: subscription, retries: tries_of(&cards, subscription).map(u32::from), blocked: false, puk: true });
-                    }
-                    Pick::Blocked => {
-                        view.state = String::from("blocked");
-                        view.pin_needed = Some(PinNeeded { slot: subscription, retries: tries_of(&cards, subscription).map(u32::from), blocked: true, puk: false });
-                    }
-                    Pick::Wait => {
-                        view.state = String::from(waiting);
-                        view.pin_needed = None;
+                    // The card the call was bound to is the one it goes on.
+                    Pick::Ready(card) if card.slot == subscription => return Some(Settled { slot: subscription, said: None }),
+                    found => {
+                        match &found {
+                            Pick::Pin(card) => {
+                                view.state = String::from("pin_required");
+                                view.pin_needed = Some(PinNeeded {
+                                    slot: card.slot,
+                                    retries: Some(u32::from(card.retries)),
+                                    blocked: false,
+                                    puk: false,
+                                });
+                            }
+                            Pick::Puk => {
+                                view.state = String::from("puk_required");
+                                view.pin_needed = Some(PinNeeded { slot: subscription, retries: tries_of(&cards, subscription).map(u32::from), blocked: false, puk: true });
+                            }
+                            Pick::Blocked => {
+                                view.state = String::from("blocked");
+                                view.pin_needed = Some(PinNeeded { slot: subscription, retries: tries_of(&cards, subscription).map(u32::from), blocked: true, puk: false });
+                            }
+                            Pick::Ready(_) | Pick::Wait => {
+                                view.state = String::from(waiting);
+                                view.pin_needed = None;
+                            }
+                        }
+                        // The other card, where it is ready: at once where no
+                        // card was chosen, and once the window the chosen card
+                        // is waited through has run out where one was.
+                        if chosen && let Some((slot, said)) = elsewhere(&cards, subscription, until) {
+                            return Some(Settled { slot, said: Some(said) });
+                        }
+                        if let Pick::Ready(card) = found {
+                            return Some(Settled { slot: card.slot, said: None });
+                        }
                     }
                 }
             }
@@ -5228,6 +5382,41 @@ mod tests {
             assert!(said.contains(want), "{said}");
             assert!(!said.contains("the card is changed"), "{said}");
         }
+    }
+
+    #[test]
+    fn the_card_the_user_chose_is_waited_for_before_the_other_one_takes_the_call() {
+        let cards = [
+            Card { slot: 1, state: "initializing", retries: 0, universal: false },
+            Card { slot: 2, state: "ready", retries: 3, universal: false },
+        ];
+        // While the window is open the other card does not take the call: the
+        // card chosen is waited for, and it is theirs to have.
+        assert!(elsewhere(&cards, 1, Instant::now() + CHOSEN_WAIT).is_none(), "the card chosen has its window");
+        // Once it has run out the other card takes it, and the line says which
+        // card was chosen, what it is in, and which card the call went on.
+        let (slot, said) = elsewhere(&cards, 1, Instant::now()).expect("the window is out");
+        assert_eq!(slot, 2);
+        assert!(said.contains("the card chosen (slot 1)"), "{said}");
+        assert!(said.contains("slot 1 is initializing"), "what the card is in is said: {said}");
+        assert!(said.contains("goes on slot 2 for now"), "the card the call went on is named: {said}");
+        assert!(said.contains("moves back to slot 1"), "and that it moves back: {said}");
+        // A phone with no card in the slot chosen has nothing to wait for, so
+        // its window ends at once.
+        let cards = [Card { slot: 2, state: "ready", retries: 3, universal: false }];
+        assert_eq!(elsewhere(&cards, 1, Instant::now() + CHOSEN_WAIT).map(|(slot, _)| slot), Some(2), "no card to wait for");
+        // No other card ready: the wait goes on, whatever the window, since a
+        // card that wants its PIN is the user's to answer where they like.
+        let cards = [
+            Card { slot: 1, state: "pin_required", retries: 3, universal: false },
+            Card { slot: 2, state: "initializing", retries: 0, universal: false },
+        ];
+        assert!(elsewhere(&cards, 1, Instant::now()).is_none(), "there is no other card to take it");
+        assert_eq!(
+            (CHOSEN_WAIT.as_secs(), CHOSEN_POLL.as_secs(), CHOSEN_TRIES),
+            (25, 15, 3),
+            "the window, how often the card chosen is looked at again while the call is up, and how many moves in a row"
+        );
     }
 
     #[test]

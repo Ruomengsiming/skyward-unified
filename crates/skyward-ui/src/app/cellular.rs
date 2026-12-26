@@ -373,6 +373,14 @@ impl App {
         self.state.cellular_card().0
     }
 
+    /// Whether the card the call goes on is one the user chose, rather than
+    /// one the phone went on by itself: the runtime waits for the card chosen
+    /// and moves the call back to it, where a call the phone placed on the card
+    /// it found stays where it is.
+    pub fn cellular_chosen(&self) -> bool {
+        self.state.cellular_card().1 == CardChoice::Chosen
+    }
+
     /// How mobile data's bytes went between the last two readings of its
     /// interface's counters, which only the status bar shows.
     pub fn set_cellular_flow(&mut self, flow: Flow) {
@@ -390,7 +398,14 @@ impl App {
     /// measurement of it holds: a row of empty bars would read as a signal
     /// measured at nothing, which is a different thing from one nothing
     /// measured. Nothing shows at all where there is neither a measurement
-    /// nor a call.
+    /// nor a call, which is what a phone with no modem, a call held back by a
+    /// PIN, or a call that is off says: the bar keeps quiet rather than hang a
+    /// figure on it.
+    ///
+    /// The figure is the call's own throughput over the last second, and it
+    /// stands with the bars only while the call carried bytes: a call that is
+    /// up and idle says nothing of its speed, where a figure of nought would
+    /// read as a measurement of one.
     pub fn cell_mark(&self) -> Option<CellMark> {
         let c = self.state.cellular.as_ref()?;
         let level = c.call_bars();
@@ -398,8 +413,8 @@ impl App {
             return None;
         }
         let flow = self.state.cellular_flow;
-        let (speed, unit) = fmt::speed(flow.rx + flow.tx);
-        Some(CellMark { level, data: c.connected, receiving: flow.receiving, sending: flow.sending, speed, unit })
+        let carried = flow.rx + flow.tx;
+        Some(CellMark { level, receiving: flow.receiving, sending: flow.sending, flow: (carried > 0).then(|| fmt::speed(carried)) })
     }
 
     /// Open the list of cards the row that names the one used offers.
@@ -680,11 +695,20 @@ mod tests {
         ];
         app.set_cellular(Some(Cellular::from_view(&view)));
         let mark = app.cell_mark().expect("the bar shows a call that is up");
-        assert_eq!((mark.level, mark.data), (Some(3), true), "the bars are the call's own card's");
-        assert_eq!((mark.receiving, mark.sending, mark.speed.as_str(), mark.unit), (false, false, "0.00", "KB/s"));
+        assert_eq!(mark.level, Some(3), "the bars are the call's own card's");
+        assert_eq!(
+            (mark.receiving, mark.sending, mark.flow.as_ref()),
+            (false, false, None),
+            "a call that is up and carries nothing shows no figure of its own"
+        );
         app.set_cellular_flow(Flow { receiving: true, sending: false, rx: 42_000, tx: 0 });
         let mark = app.cell_mark().unwrap();
-        assert_eq!((mark.receiving, mark.sending, mark.speed.as_str()), (true, false, "41.0"), "the bytes and how fast they went");
+        assert_eq!((mark.receiving, mark.sending), (true, false), "the bytes and which way they went");
+        assert_eq!(
+            mark.flow.as_ref().map(|(figures, unit)| (figures.as_str(), *unit)),
+            Some(("41.0", "KB/s")),
+            "how fast they went, beside the bars"
+        );
         // A call asked for but not up, with nothing measured: no mark at all.
         let mut view = view.clone();
         view.connected = false;

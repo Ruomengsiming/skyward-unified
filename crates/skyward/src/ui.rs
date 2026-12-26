@@ -3390,12 +3390,16 @@ impl Pages<'_> {
             // switch, and how the run goes comes back with the next reading.
             Effect::Cellular(on) => {
                 let subscription = self.app.cellular_subscription();
+                // Whether the card is the one the user chose, which the runtime
+                // waits for and moves the call back to; a card the phone went
+                // on by itself is left where it is.
+                let chosen = self.app.cellular_chosen();
                 let apn = (!self.app.state.apn_set.is_empty()).then(|| self.app.state.apn_set.clone());
                 let cell = self.app.state.cellular.as_ref();
                 let moved = cell.is_some_and(|c| (c.enabled || c.connected) && c.active_slot.is_some_and(|slot| slot != subscription));
                 let answer = match on {
-                    true if moved => cellular::switch_card(subscription, apn),
-                    true => cellular::start(subscription, apn),
+                    true if moved => cellular::switch_card(subscription, chosen, apn),
+                    true => cellular::start(subscription, chosen, apn),
                     false => cellular::stop(),
                 };
                 self.app.cellular_told(answer.map_err(|e| format!("{e:#}")));
@@ -3405,7 +3409,7 @@ impl Pages<'_> {
             Effect::VerifyPin { slot, pin } => cellular::submit_pin(slot, &pin.0),
             Effect::SetApn(apn) => {
                 let subscription = self.app.cellular_subscription();
-                let answer = cellular::set_apn(subscription, apn);
+                let answer = cellular::set_apn(subscription, self.app.cellular_chosen(), apn);
                 self.app.cellular_told(answer.map_err(|e| format!("{e:#}")));
             }
             Effect::CheckUpdate => self.check_update()?,

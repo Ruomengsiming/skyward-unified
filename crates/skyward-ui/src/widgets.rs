@@ -290,20 +290,21 @@ pub struct WlanMark {
 }
 
 /// What the status bar shows of mobile data, in its parts: how far the
-/// signal's bars reach, which is nothing while no measurement of it holds,
-/// the arrows out and in, each lit while bytes go that way, which the WLAN's
-/// mark draws too, whether a data call is up, which the bar tells by the
-/// figure it keeps for it rather than by a mark, and that figure with its
-/// unit.
+/// signal's bars reach, which is nothing while no measurement of it holds, the
+/// arrows out and in, each lit while bytes go that way, which the WLAN's mark
+/// draws too, and how fast the call carried bytes, in figures over their unit,
+/// which is nothing while it carried none.
 pub struct CellMark {
     /// How many of the mark's own four bars the signal lights: nought where
     /// the measurement reached no bar, four where it reached every one.
     pub level: Option<u8>,
-    pub data: bool,
     pub receiving: bool,
     pub sending: bool,
-    pub speed: String,
-    pub unit: &'static str,
+    /// The call's own throughput while it carried bytes: the figures and their
+    /// unit, which the mark draws beside its bars. Nothing while it carried
+    /// none, which is a bar that says nothing of a call that is idle rather
+    /// than one that goes at nought.
+    pub flow: Option<(String, &'static str)>,
 }
 
 /// Below this level the battery fills red while the cable is out.
@@ -314,8 +315,15 @@ pub const LOW_BATTERY: u8 = 20;
 /// joined and mobile data, the data partition's lock, the slot in a tag as
 /// the stock bar tags a VPN, the battery's temperature in figures over their
 /// unit as the stock bar gives a speed, and leftmost, as the stock bar keeps
-/// it, how fast data goes over the network that carries it. `ink` colours
-/// the clock and every mark but the battery.
+/// it, how fast data goes over the WLAN. `ink` colours the clock and every
+/// mark but the battery.
+///
+/// The two networks' marks stand side by side in the one room the stock bar
+/// keeps for the network that carries the phone: the WLAN's fan and arrows
+/// next to the battery, and mobile data's bars and arrows a gap before them,
+/// each mark with the figure it goes at. Mobile data's figure is part of its
+/// mark, beside its bars, and stands only while the call carries bytes: a
+/// phone with no network joined has no figure hanging on its own.
 pub fn status_bar(c: &mut Canvas, t: &Theme, f: &Fonts, bar: &Bar, ink: Rgba) {
     let m = &t.m;
     let cy = m.status_cy;
@@ -335,14 +343,14 @@ pub fn status_bar(c: &mut Canvas, t: &Theme, f: &Fonts, bar: &Bar, ink: Rgba) {
     }
     // From the battery leftwards: the network's fan, mobile data, the data
     // partition's lock, the slot's badge, the temperature, and leftmost, as
-    // the stock bar keeps it, how fast data goes.
+    // the stock bar keeps it, how fast data goes over the WLAN.
     let gap = m.dp(MARK_GAP_DP);
     let mut left = right;
     if let Some(w) = &bar.wlan {
         left = wlan_mark(c, t, w, right, cy, ink);
     }
     if let Some(cell) = &bar.cell {
-        left = cell_mark(c, t, cell, left - gap, cy, ink);
+        left = cell_mark(c, t, f, cell, left - gap, cy, ink);
     }
     if let Some(open) = bar.data {
         let (art, ox, oy, w) = lock_mark(t, open, left - gap, cy, ink);
@@ -357,17 +365,12 @@ pub fn status_bar(c: &mut Canvas, t: &Theme, f: &Fonts, bar: &Bar, ink: Rgba) {
     if let Some(tenths) = bar.temp {
         left = speed(c, t, f, &fmt::degrees(tenths), "°C", left - gap, cy, ink);
     }
-    // One figure of how fast data goes, for the network that carries it: the
-    // WLAN's while one is joined, since a phone with a network joined sends
-    // what it sends that way and the data call's counters then hold near
-    // nothing, and mobile data's only when none is. A call that is up with no
-    // network joined has counters to difference; without the call there are
-    // none.
-    let flow = bar.wlan.as_ref().map(|w| (w.speed.as_str(), w.unit)).or_else(|| {
-        bar.cell.as_ref().filter(|cell| cell.data).map(|cell| (cell.speed.as_str(), cell.unit))
-    });
-    if let Some((figures, unit)) = flow {
-        speed(c, t, f, figures, unit, left - gap, cy, ink);
+    // The WLAN's own figure, leftmost as the stock bar keeps it: a phone with
+    // a network joined sends what it sends that way, and the data call's
+    // counters then hold near nothing. The data call's figure is not here: it
+    // stands with its own mark, beside the bars.
+    if let Some(w) = &bar.wlan {
+        speed(c, t, f, &w.speed, w.unit, left - gap, cy, ink);
     }
 }
 
@@ -548,9 +551,15 @@ const CELL_BAR_H_DP: [f32; 4] = [3.4, 6.2, 9.0, 11.8];
 const CELL_BARS_GAP_DP: f32 = 1.9;
 
 /// Mobile data in `ink`, left of `right` and on the bar's middle `cy`: the
-/// arrows out and in, which light while bytes go that way, and the signal as
-/// four bars, which stand as the stock bar's signal icon does, on one foot and
-/// taller from left to right. Returns where it starts.
+/// arrows out and in, which light while bytes go that way, the signal as four
+/// bars, which stand as the stock bar's signal icon does, on one foot and
+/// taller from left to right, and — while the call carries bytes — how fast it
+/// carries them, in figures over their unit, a gap before the bars. Returns
+/// where it starts.
+///
+/// The whole of it is one group, standing where the WLAN's mark stands and a
+/// gap short of it where both are there: the mark of the network that carries
+/// the phone, whatever carries it.
 ///
 /// The bars are drawn only where a measurement of the signal holds. A row of
 /// empty bars would read as a signal measured at nothing, which is a different
@@ -561,29 +570,33 @@ const CELL_BARS_GAP_DP: f32 = 1.9;
 /// the mark lights exactly as many bars as the measurement reached.
 ///
 /// A data call that is up gets no mark of its own here; the bar says so with
-/// the figure beside it. That figure is the same per-tick throughput the
+/// the figure beside the bars. That figure is the same per-tick throughput the
 /// WLAN's mark shows, taken from the data call's own interface counters rather
-/// than from a lease, and it stands on the bar only while no network is joined
-/// and the call carries the bytes. There is none without a call, because then
-/// there are no counters to difference, and the arrows are unlit for the same
-/// reason.
-fn cell_mark(c: &mut Canvas, t: &Theme, cell: &CellMark, right: f32, cy: f32, ink: Rgba) -> f32 {
+/// than from a lease, and it stands only while the call carries bytes: a call
+/// that is up and carries none says nothing of its speed, which is a bar with
+/// no figure hanging on its own. There are no counters to difference without
+/// a call, and the arrows are unlit for the same reason.
+fn cell_mark(c: &mut Canvas, t: &Theme, f: &Fonts, cell: &CellMark, right: f32, cy: f32, ink: Rgba) -> f32 {
     let m = &t.m;
     let dim = t.pal.battery.empty;
     let ax = right - m.dp(ARROW_HALF_DP);
     arrows(c, t, ax, cy + m.dp(FAN_POINT_DP), cell.receiving, cell.sending, ink);
-    let left = ax - m.dp(ARROW_HALF_DP);
-    let Some(level) = cell.level else { return left };
-    let (bw, gap) = (m.dp(CELL_BAR_W_DP), m.dp(CELL_BAR_GAP_DP));
-    let (foot, block) = (cy + m.dp(FAN_POINT_DP), bw * 4.0 + gap * 3.0);
-    let left = left - m.dp(CELL_BARS_GAP_DP) - block;
-    let lit = level.min(CELL_BAR_H_DP.len() as u8);
-    for (i, h) in CELL_BAR_H_DP.into_iter().enumerate() {
-        let (x, h) = (left + i as f32 * (bw + gap), m.dp(h));
-        let tone = if (i as u8) < lit { ink } else { dim };
-        c.fill_round_rect(x, foot - h, bw, h, bw / 2.0, tone);
+    let mut left = ax - m.dp(ARROW_HALF_DP);
+    if let Some(level) = cell.level {
+        let (bw, gap) = (m.dp(CELL_BAR_W_DP), m.dp(CELL_BAR_GAP_DP));
+        let (foot, block) = (cy + m.dp(FAN_POINT_DP), bw * 4.0 + gap * 3.0);
+        left -= m.dp(CELL_BARS_GAP_DP) + block;
+        let lit = level.min(CELL_BAR_H_DP.len() as u8);
+        for (i, h) in CELL_BAR_H_DP.into_iter().enumerate() {
+            let (x, h) = (left + i as f32 * (bw + gap), m.dp(h));
+            let tone = if (i as u8) < lit { ink } else { dim };
+            c.fill_round_rect(x, foot - h, bw, h, bw / 2.0, tone);
+        }
     }
-    left
+    match &cell.flow {
+        Some((figures, unit)) => speed(c, t, f, figures, unit, left - m.dp(MARK_GAP_DP), cy, ink),
+        None => left,
+    }
 }
 
 /// The arrows out and in, in `ink` while bytes go that way and in the
@@ -3468,11 +3481,12 @@ mod tests {
     #[test]
     fn the_mobile_data_mark_shows_its_arrows_and_its_bars_apart() {
         let t = Theme::dark(1200, 2608, 3.0);
+        let f = crate::font::bundled();
         let (m, white, cy) = (&t.m, Rgba::rgb(255, 255, 255), t.m.status_cy);
         let draw = |cell: &CellMark| {
             let mut c = Canvas::new(400, 160);
             c.clear(Rgba::rgb(0, 0, 0));
-            let left = cell_mark(&mut c, &t, cell, 380.0, cy, white);
+            let left = cell_mark(&mut c, &t, &f, cell, 380.0, cy, white);
             (c, left)
         };
         let inked = |p: &[u8]| p[0] > 0;
@@ -3481,7 +3495,7 @@ mod tests {
         // With nothing measured the mark is its arrows alone, ending at the
         // mark's right and as wide as the WLAN's are, and no bar stands beside
         // it, not even an empty one.
-        let (c, left) = draw(&CellMark { level: None, data: true, receiving: true, sending: false, speed: "41.0".into(), unit: "KB/s" });
+        let (c, left) = draw(&CellMark { level: None, receiving: true, sending: false, flow: None });
         let arrows = ink_box(&c, Rect::new(0.0, 0.0, 400.0, 160.0), inked);
         assert!((arrows.2 - 380.0).abs() <= 1.0, "the arrows end at the mark's right: {arrows:?}");
         assert!((arrows.2 - arrows.0 - 2.0 * m.dp(ARROW_HALF_DP)).abs() <= 2.0, "as wide as the WLAN's are: {arrows:?}");
@@ -3491,7 +3505,7 @@ mod tests {
         // lights them from the left, one bar for each step the measurement
         // reached.
         for (level, lit) in [(0u8, 0usize), (1, 1), (2, 2), (3, 3), (4, 4)] {
-            let (c, left) = draw(&CellMark { level: Some(level), data: true, receiving: false, sending: false, speed: "0.00".into(), unit: "KB/s" });
+            let (c, left) = draw(&CellMark { level: Some(level), receiving: false, sending: false, flow: None });
             let mark = ink_box(&c, Rect::new(0.0, 0.0, 400.0, 160.0), inked);
             assert!((mark.0 - left).abs() <= 1.0, "the mark starts where the bars do at {level}: {mark:?}");
             assert!((mark.0 - (380.0 - 2.0 * m.dp(ARROW_HALF_DP) - m.dp(CELL_BARS_GAP_DP) - bars)).abs() <= 1.0, "and keeps the fan's width at {level}: {mark:?}");
@@ -3505,20 +3519,37 @@ mod tests {
                 assert_eq!(pixel(top + 1.0) > 200, i < lit, "bar {i} is lit as the level says at {level}: {}", pixel(top + 1.0));
             }
         }
+        // The figure the call goes at is part of the mark: it stands a gap
+        // before the bars, and the mark starts where the figure does.
+        let (c, left) = draw(&CellMark { level: Some(3), receiving: true, sending: false, flow: Some(("41.0".into(), "KB/s")) });
+        let bars_left = 380.0 - 2.0 * m.dp(ARROW_HALF_DP) - m.dp(CELL_BARS_GAP_DP) - bars;
+        let mark = ink_box(&c, Rect::new(0.0, 0.0, 400.0, 160.0), inked);
+        assert!((mark.0 - left).abs() <= 1.0, "the mark starts where the figure does: {mark:?}");
+        assert!((mark.2 - 380.0).abs() <= 1.0, "and ends where the arrows do: {mark:?}");
+        let figure = ink_box(&c, Rect::new(0.0, 0.0, bars_left - 1.0, 160.0), inked);
+        assert!(
+            figure.2 <= bars_left - m.dp(MARK_GAP_DP) + 1.0 && figure.2 > bars_left - m.dp(MARK_GAP_DP) - 8.0,
+            "the figure ends a gap short of the bars: {figure:?}"
+        );
     }
 
     #[test]
-    fn the_network_that_carries_the_bytes_is_the_one_whose_figure_stands() {
+    fn the_figure_of_the_call_stands_with_its_own_mark_and_only_while_it_carries_bytes() {
         let t = Theme::dark(1200, 2608, 3.0);
         let f = crate::font::bundled();
         let m = &t.m;
-        let draw = |wlan: bool, data: bool| {
+        let draw = |wlan: bool, figures: Option<&'static str>| {
             let mut c = Canvas::filled(1200, 160, t.pal.bg);
             let bar = Bar {
                 clock: "01:27",
                 battery: Some((40, None)),
                 wlan: wlan.then(|| WlanMark { level: 3, receiving: true, sending: true, speed: "7.02".into(), unit: "KB/s" }),
-                cell: Some(CellMark { level: Some(3), data, receiving: false, sending: false, speed: "41.0".into(), unit: "KB/s" }),
+                cell: Some(CellMark {
+                    level: Some(3),
+                    receiving: figures.is_some(),
+                    sending: false,
+                    flow: figures.map(|figures| (figures.to_string(), "KB/s")),
+                }),
                 data: None,
                 slot: None,
                 temp: Some(362),
@@ -3526,26 +3557,41 @@ mod tests {
             status_bar(&mut c, &t, &f, &bar, t.pal.status);
             c
         };
-        let inked = |c: &Canvas, x: u32| (40..120).any(|y| c.data[((y * 1200 + x) * 4) as usize] > 60);
-        // With a network joined the figure is the WLAN's alone: the call's own
-        // stands nowhere, whether a call is up or not.
-        let (joined, called) = (draw(true, false), draw(true, true));
-        assert!(joined.data == called.data, "the call's figure stands beside the WLAN's");
-        // With none joined the figure is the call's, while it is up.
-        let (call, quiet) = (draw(false, true), draw(false, false));
-        // From the clock on the bar's left: the marks and the figure the
-        // network carries its bytes at stand at the other end.
-        let first = |c: &Canvas| (600..1200u32).find(|&x| inked(c, x));
-        assert!(first(&call) < first(&quiet), "the call's figure stands on the bar: {:?} {:?}", first(&call), first(&quiet));
-        // The marks keep the room the stock bar leaves between them: the
-        // signal ends a gap short of the fan, and the fan starts where the
-        // signal's mark ends.
+        let inked = |p: &[u8]| p[0] > 0;
+        let gap = m.dp(MARK_GAP_DP);
         let right = m.w as f32 - m.status_right - m.dp(BATTERY_W_DP + BATTERY_CAP_DP);
+        let bars_left = right - gap - 2.0 * m.dp(ARROW_HALF_DP) - m.dp(CELL_BARS_GAP_DP) - (m.dp(CELL_BAR_W_DP) * 4.0 + m.dp(CELL_BAR_GAP_DP) * 3.0);
+        let (idle, busy) = (draw(false, None), draw(false, Some("41.0")));
+        // A call that is up and carries nothing: no figure stands on the bar,
+        // which is what the marks with nothing to say look like without one.
+        let leftmost = |c: &Canvas| ink_box(c, Rect::new(600.0, 0.0, m.w as f32 - 600.0, 160.0), inked).0;
+        assert!(leftmost(&idle) > leftmost(&busy) + m.dp(10.0), "the call that carries bytes shows a figure and the idle one does not: {:?} {:?}", leftmost(&idle), leftmost(&busy));
+        // A call that carries bytes: the figure stands a gap before the bars,
+        // with the mark it belongs to, and a gap is left between them.
+        let figure = ink_box(&busy, Rect::new(0.0, 0.0, bars_left - 1.0, 160.0), inked);
+        assert!(
+            figure.2 <= bars_left - gap + 1.0 && figure.2 > bars_left - gap - 8.0,
+            "the figure ends a gap short of the bars: {figure:?}"
+        );
+        assert!(figure.0 < figure.2 - m.dp(10.0), "and stands as wide as its figures: {figure:?}");
+        assert_eq!(
+            ink_box(&busy, Rect::new(bars_left - gap + 2.0, 0.0, gap - 3.0, 160.0), inked).0,
+            f32::MAX,
+            "the figure stands clear of the bars it belongs to"
+        );
+        // The figure stands nowhere else: what is on the bar to the right of
+        // the call's own mark is the same whether the call carries bytes or
+        // not, so the figure is not one hung on its own at the far end.
+        let rest = |c: &Canvas| ink_box(c, Rect::new(bars_left - 1.0, 0.0, m.w as f32 - bars_left, 160.0), inked);
+        assert_eq!(rest(&idle), rest(&busy), "the rest of the bar is the same whether the call carries bytes or not");
+        // With a network joined the two marks stand side by side: the call's
+        // ends a gap short of the fan, and the fan starts where its room ends.
+        let joined = draw(true, Some("41.0"));
         let fan_left = right - m.dp(ARROWS_IN_DP) - m.dp(FAN_LEFT_OF_ARROWS_DP) - m.dp(FAN_OUTER_DP.1) * FAN_HALF.sin();
-        let signal = ink_box(&joined, Rect::new(600.0, 0.0, fan_left - 601.0, 160.0), |p| p[0] > 0);
-        assert!((signal.2 - (fan_left - m.dp(MARK_GAP_DP))).abs() <= 2.0, "the signal ends a gap short of the fan: {signal:?}");
-        let fan = ink_box(&joined, Rect::new(fan_left, 0.0, m.w as f32 - fan_left, 160.0), |p| p[0] > 0);
-        assert!((fan.0 - fan_left).abs() <= 1.0, "the fan starts where the signal's room ends: {fan:?}");
+        let signal = ink_box(&joined, Rect::new(600.0, 0.0, fan_left - 601.0, 160.0), inked);
+        assert!((signal.2 - (fan_left - gap)).abs() <= 2.0, "the call's mark ends a gap short of the fan: {signal:?}");
+        let fan = ink_box(&joined, Rect::new(fan_left, 0.0, m.w as f32 - fan_left, 160.0), inked);
+        assert!((fan.0 - fan_left).abs() <= 1.0, "the fan starts where the call's room ends: {fan:?}");
     }
 
     #[test]
