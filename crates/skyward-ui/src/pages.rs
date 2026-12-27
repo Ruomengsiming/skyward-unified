@@ -3059,6 +3059,10 @@ fn online(c: &mut Canvas, cx: &Ctx, y: f32, out: &mut Vec<Hit>) -> f32 {
                 Some(l.pick(texts::decrypt::NEEDED))
             } else if !s.online() {
                 Some(l.pick(texts::update::NO_NETWORK))
+            } else if !s.wlan_online() && had.is_none() {
+                // A download not started yet on mobile data alone prefers
+                // Wi-Fi, which the row still works without.
+                Some(l.pick(texts::update::WLAN_FIRST))
             } else {
                 had.as_deref()
             };

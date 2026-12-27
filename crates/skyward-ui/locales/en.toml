@@ -578,6 +578,8 @@ up_to_date = "Up to date"
 current_version = "Current version"
 online = "Online update"
 # What downloading or checking for updates needs first.
+wlan_first = "Connect to Wi-Fi first"
+# What downloading or checking for updates needs first.
 no_network = "No network (connect to Wi-Fi or mobile data first)"
 checking = "Checking for updates"
 check = "Check for updates"
