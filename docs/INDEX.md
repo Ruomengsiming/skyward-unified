@@ -38,11 +38,8 @@
 | [privacy.md](privacy.md) | 发布前审计：被移除的内容、保留的内容及理由、审计方法与可复现命令 | 关心仓库卫生的人 |
 | [handoff.md](handoff.md) | 交接（**最终状态，2026-12-26**）：环境与入口、蜂窝已打通与正确路线摘要、未解决项（选卡不生效等）、踩过的坑、其它已定结论（充电/开屏/KSU/WiFi/解密）、操作要点、下一步、2026-12-22 历史（已作废） | 换机器继续开发的人 |
 | [cellular-conclusion.md](cellular-conclusion.md) | **蜂窝的最终结论（2026-12-26）**：已打通（ping 实测）、正确路线七项（上行 V2 + `act=3` 规则、下行 `0x3e` 带 `AGG_DATA`、rmnet `IFLA_RMNET_FLAGS = 0x11`、`force_online` 模式循环、`stage_firmware()`、会话自动重连、UI）、未解决项、**已作废的坑**、调试方法论、界面、上机验证与未上机清单 | 所有碰蜂窝的人，先读这份 |
-| [handoff-20261225-cellular.md](handoff-20261225-cellular.md) | 蜂窝下行的**过程记录**（2026-12-25 当天会话，**结论已过时**，开头有横幅）：`rx-checksum` 名字、GRO_HW 覆盖 ingress client、rt 规则带 QMAP 头、被推翻的旧结论表、非致命噪声。最终结论见 cellular-conclusion.md | 想知道来龙去脉的人 |
-| [handoff-xuanyuan-cellular.md](handoff-xuanyuan-cellular.md) | 蜂窝下行的**上一版交接**（2026-12-24 重写，**结论已过时**，开头有横幅）：仍可当操作手册用的是环境、硬约束、固定流程、踩过的坑；现状/下一步以 cellular-conclusion.md 为准 | 想知道来龙去脉的人 |
 | [cellular-downlink-results.md](cellular-downlink-results.md) | 蜂窝下行的**过程记录**（2026-12-24 合并，12-25 增补 §10，**结论已过时**，开头有横幅）：可依赖事实、已排除假设及证据、Android 参照值、红线、client→pipe 全表。最终结论见 cellular-conclusion.md；仍有效的只有「唯一有区分力的下行判据是 `rmnet_*` 的 `rx_packets`」 | 要查「这件事是不是已经试过」的人 |
 | [reboot-forensics.md](reboot-forensics.md) | 每轮 `--dial` 后约 88 s 整机复位的**取证过程**（2026-12-25）：mtdoops/oops 与 pstore 无记录 → 内核 panic 后落盘未完成、被硬件看门狗收走。**根因后来已查明**：modem Smart Transmit 断言 → 固件路径被改回 `/odm/firmware/o8` → `request_firmware(modem.mdt)` 失败 → panic；已由 `stage_firmware()` + 会话重连兜住，见 cellular-conclusion.md | 又被复位打断、想查清原因的人 |
-| [handoff-20261223-p1.md](handoff-20261223-p1.md) | P1 下行专项的**历史**记录（2026-12-23）。其中若干结论已被 2026-12-24 的取证推翻，开头有横幅说明；只作背景与操作坑清单 | 想知道来龙去脉的人 |
 | [debug-logging.md](debug-logging.md) | 真机调试的日志落盘方法：为什么落 `/data`、为什么必须 `sync`、开跑前与结束前的完整快照、系统日志的探测式采集、容量管理，以及在 xuanyuan 蜂窝调试里抓到崩溃那一刻的实证 | 要在真机上跑长任务的人 |
 
 ## 一分钟速览

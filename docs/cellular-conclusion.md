@@ -1,8 +1,7 @@
 # 蜂窝数据在 Skyward 下打通 — 最终结论（2026-12-26）
 
 给接手的人。**这是蜂窝这条线的唯一最终结论**；过程记录在
-`cellular-downlink-results.md`（§1–§11，到 12-25 为止）、`handoff-20261225-cellular.md`
-与 `handoff-xuanyuan-cellular.md`——那三份里被推翻的说法一律标了「已作废」，不要复活。
+`cellular-downlink-results.md`（§1–§11，到 12-25 为止）——那份里被推翻的说法一律标了「已作废」，不要复活。
 
 ## 1. 现状：已打通
 

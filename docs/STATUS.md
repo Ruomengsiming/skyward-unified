@@ -65,8 +65,8 @@
 > 见 [cellular-conclusion.md](cellular-conclusion.md) §2。**本节以下（含两条「更新」）全部作废**，
 > 只留作「哪些判据是假的」的清单。
 
-> **2026-12-23 更新**：这一节的结论已被实机推翻一部分，最新取证与下一步见
-> [handoff-20261223-p1.md](handoff-20261223-p1.md)。要点：过滤规则装 pipe 2 与
+> **2026-12-23 更新**：这一节的结论已被实机推翻一部分（原始记录已清理，历史见 git）。
+> 要点：过滤规则装 pipe 2 与
 > pipe 6（后者与 Android 一致）**两次都是 0**；`IPA_IOC_ADD_RT_RULE` 已实现并让
 > `ipa_dflt_wan_rt` 指向 `ep:22`（与 Android 硬件表一致），**下行仍为 0**；而
 > `ipa/stats` 不列任何 CONS pipe → 方向转向「modem 没把下行送进 IPA」。
@@ -130,7 +130,7 @@
 2. ~~`dmesg | grep "rules in HW = "`~~ **这条判据已作废（2026-12-25）**：它报 0 时驱动 dump 里
    规则明明在，是解析器误报。要确认规则在不在，直接看驱动打印的过滤表 dump
    （`ep_idx:<n> rule_idx:<i> act:<a> rt_tbl_idx:<t>`）。替代方向见
-   [handoff-xuanyuan-cellular.md §六](handoff-xuanyuan-cellular.md)。
+   [cellular-conclusion.md §4](cellular-conclusion.md#4-踩过的坑已作废别再走)。
    （`PUT_RT_TBL` 的载荷已修：不再只发一个裸 handle，而是发与查询同构的 40 字节消息；
    该内核若仍回 `EINVAL`，只记一次日志、不再重试，每次 dial 泄漏 +2 不影响功能。）
 3. 与 Android 侧对照逐条 diff（用 `ip4_flt_hw`，不是 `ip4_flt`）：规则条数、
