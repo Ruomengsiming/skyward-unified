@@ -1,5 +1,10 @@
 # 开发状态
 
+> **蜂窝的最终结论见 [cellular-conclusion.md](cellular-conclusion.md)（2026-12-26）。**
+> 本文写于 2026-12-25，**第二节的蜂窝行、第三节的 P1 / P2 / P4 已被取代**（下行已通、双卡与 PIN
+> 界面已做、modem 复位后会自动重拨）。下面只在该几处加了「已结案」标注，其余（充电 P3、支线 P5、
+> 环境与工具链）仍有效。
+
 最后更新：2026-12-25 · 对应版本 `v0.6.3` · 目标机型 小米 15 Ultra（`xuanyuan`）
 
 这份文档记录**当前进度、已知问题、下一步**，供换机器继续开发时快速接上。
@@ -44,15 +49,21 @@
 | 拿到公网 IP、默认路由、DNS | ✅ |
 | rmnet 链路 + 地址 + 路由 | ✅ |
 | **上行（发得出去）** | ✅ `hw_tx`/`tx_compl` 随流量增长 |
-| **下行（收得回来）** | ❌ 未通（2026-12-25 实测）：判据已定为 `rmnet_skyward` 的 `rx_packets` delta，仍恒为 0。AP 侧规则摆放已确认无误，见 P1 的 2026-12-25 更新 |
+| **下行（收得回来）** | ✅ **已通（2026-12-26）**：`ping -I rmnet_skyward 223.5.5.5` → `4 packets transmitted, 4 received, 0% packet loss`，RTT 33–106 ms；正确路线见 [cellular-conclusion.md](cellular-conclusion.md) §2。下面 P1 的「❌ 未通」已作废 |
 | **USB 输入电流** | ⚠️ 投票写入与回读正常，但端口实际只供给约三分之一 |
-| 整机复位 | ⚠️ 原来那类复位（`remoteproc recovery=enabled` + 禁止重载 IPA + 不卸载 WLAN 驱动）已消除；但**每轮 `--dial` 结束约 88 s 仍会整机复位**，2026-12-25 取证为「内核没参与关机的硬件级复位（看门狗/PMIC）」，见 [reboot-forensics.md](reboot-forensics.md) |
+| 整机复位 | ✅ **已解（2026-12-26）**：根因是 modem 约 178 s 后 Smart Transmit 断言 → 固件路径被改回 `/odm/firmware/o8` → `request_firmware(modem.mdt)` 失败 → panic → 看门狗；`stage_firmware()` 让开关一直指向合并目录后 SSR 能自愈、手机不复位，会话还会自动重拨。见 [cellular-conclusion.md](cellular-conclusion.md) §2.2 / §2.3 |
 
 ---
 
 ## 三、已知问题与下一步
 
 ### P1 下行是否真的坏了（原判据已被证伪，未证实）
+
+> **已结案（2026-12-26）：下行已通。** 根因在 AP 侧三处配置——上行 egress format 走旧 ioctl
+> 不建 pipe（要 V2 `0x89fe` + `APPS_WAN_PROD`(34) 上一条 `act=3` exception 规则）、下行
+> `INGRESS_FORMATS` 缺 `AGG_DATA`（`0x1e` → `0x3e`）、rmnet 链路缺 `IFLA_RMNET_FLAGS = 0x11`。
+> 见 [cellular-conclusion.md](cellular-conclusion.md) §2。**本节以下（含两条「更新」）全部作废**，
+> 只留作「哪些判据是假的」的清单。
 
 > **2026-12-23 更新**：这一节的结论已被实机推翻一部分，最新取证与下一步见
 > [handoff-20261223-p1.md](handoff-20261223-p1.md)。要点：过滤规则装 pipe 2 与
@@ -132,6 +143,11 @@
 
 ### P2 蜂窝的稳定性
 
+> **2026-12-26 更新**：常驻呼叫已经做进页面（宿主每秒注入快照，不靠一次性 CLI），modem 断言后
+> 由 `stage_firmware()` + 会话自动重连兜住（`state="reconnecting"`，退避 2/4/8/16/30 s，最多 5 次）。
+> **仍未解**：断言本身还在，约 178 s 一次，呼叫会断一下；**选卡仍不生效**。见
+> [cellular-conclusion.md](cellular-conclusion.md) §3。
+
 - modem 会**自行重启**（`Smart Transmit License Check Failure` 一类固件断言），
   接口生命周期只有 2–4 分钟。注册轮询已能扛过重启，但呼叫会被拆。
 - `--dial` 进程退出后数据通路即被拆除。**要做成可用功能（含 UI），
@@ -152,6 +168,11 @@
 - 已在 `kirklin/skyward` 提交 issue #141 与 PR #142（PR 待上游处理）。
 
 ### P4 UI 与双卡
+
+> **2026-12-26 更新**：已做——首页「移动数据」行 → 蜂窝页（开关、卡 1/卡 2 各一段、使用的卡、
+> APN）、PIN 行 → 掩码输入页、状态栏四柱信号（仅在有流量时显示速率）、`App::online()` 单一谓词。
+> **未解**：选卡不生效（用户选卡 1，呼叫仍落在卡 2），已做的 25 s 等待 + 回退 + 每 15 s 切回未生效。
+> 见 [cellular-conclusion.md](cellular-conclusion.md) §3.1 与 §6。
 
 - 蜂窝页面直接复用 `skyward-odin` 的界面，不要重写。
 - 双卡适配（subscription 切换、两槽分别拨号、APN 按卡区分）排在 UI 之后。

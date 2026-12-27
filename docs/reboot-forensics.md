@@ -1,5 +1,14 @@
 # xuanyuan 复位原因 — 取证结论
 
+> **根因后来已查明（2026-12-26）**：modem 在连接约 178 s 后因 Smart Transmit 断言
+> （`rtsar_framework.c:3546`，recovery 里没有 SAR 守护进程）崩溃，remoteproc 恢复时要
+> `request_firmware(modem.mdt)`，而固件路径开关已被恢复成 `/odm/firmware/o8`（没有 modem.mdt）
+> → `request_firmware failed -2` → `qcom_check_ssr_status` panic → 看门狗复位。
+> 本文 §0 里「(c) SSR 已排除」这个判断因此**已作废**——复位确实是「panic + 硬件看门狗」，但
+> panic 来自 SSR 恢复失败。修复（`stage_firmware()` 让开关一直指向合并固件目录）之后 SSR 能自愈、
+> 手机不复位。见 [cellular-conclusion.md](cellular-conclusion.md) §2.2。下文取证方法与
+> 「mtdoops/pstore 为什么双双无记录」仍然有效。
+
 > **这份文件是取证过程与结论，原始 dump 不在本仓库。** 文中提到的 `oops-rec/rec0..6.txt`、
 > `rd-oops.sh`、`an-oops2.py`、`oops.bin`（16 MB 原始副本）等，都在做取证那台开发机的
 > 临时目录里，**没有提交**。换机器时要重新采集：方法与脚本见本文 §5，只读手段是

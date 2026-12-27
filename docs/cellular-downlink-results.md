@@ -1,4 +1,24 @@
-# xuanyuan 蜂窝下行 — 当前状态与结论
+# xuanyuan 蜂窝下行 — 过程记录（结论已过时）
+
+> ## ⚠ 最终结论见 [cellular-conclusion.md](cellular-conclusion.md)
+>
+> **本文只是 2026-12-24 / 12-25 的过程记录，不是结论。** 蜂窝数据在 2026-12-26 已打通
+> （注册 → IP → DNS → ping 全通），正确路线、踩过的坑与未解决项全部写在
+> [cellular-conclusion.md](cellular-conclusion.md)。以下结论**已过时**：
+>
+> - ~~「下行恒为 0，而上行其实也没通」~~ —— 上下行都已通。
+> - ~~「丢包点在 IPA 内部」/「问题在 modem 那一侧」~~ —— 根因在 AP 侧三处配置：上行 egress
+>   format 走旧 ioctl 不建 pipe（要 V2 `0x89fe` + `APPS_WAN_PROD`(34) 上一条 `act=3`
+>   exception 规则）、下行 `INGRESS_FORMATS` 缺 `AGG_DATA`（`0x1e` → `0x3e`）、rmnet 链路缺
+>   `IFLA_RMNET_FLAGS = 0x11`（MAP CKSUMV5）。
+> - ~~「QMI 握手停在第 3 步，modem 该主动发而没发」~~ —— 不是阻塞项；注册问题出在
+>   `force_online` 要真正做模式循环（低功耗 `0x01` → 2 s → online `0x00`）。
+> - ~~「modem 断言是间歇性副作用，与下行无关」~~ —— 它确实会让呼叫断（约 178 s，Smart Transmit
+>   断言），但现在 SSR 自愈 + 会话自动重拨。
+> - ~~「每轮 dial 后约 88 s 的整机复位是硬件级复位，SSR 已排除」~~ —— 根因是固件路径被改回
+>   `/odm/firmware/o8` 导致 SSR 恢复时 `request_firmware(modem.mdt)` 失败 → panic → 看门狗。
+> - 判据类结论中**仍然有效**的只有一条：唯一有区分力的下行判据是 `rmnet_*` 的 `rx_packets`；
+>   `wan_rx` / `drop_packet_cnt` / `tbl_ref` / `ipa/msg` 表 / `rules in HW` 全是假判据。
 
 **最后更新**：2026-12-24（第 15 轮之后）。设备 `22ddc3a6`，小米 15 Ultra（xuanyuan / SM8750）。
 **这是唯一的结论汇总。** 过程性细节在原始日志里，不在这里重复。

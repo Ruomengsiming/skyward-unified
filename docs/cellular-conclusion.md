@@ -1,53 +1,114 @@
-# 蜂窝数据在 Skyward 下打通 — 结论（2026-12-26）
+# 蜂窝数据在 Skyward 下打通 — 最终结论（2026-12-26）
 
-给接手的人。此前的过程性文档是 `cellular-downlink-results.md`（§1–§11，到 12-25 为止）与
-`handoff-20261225-cellular.md`。本文件只写最终结论与仍未收尾的事。
+给接手的人。**这是蜂窝这条线的唯一最终结论**；过程记录在
+`cellular-downlink-results.md`（§1–§11，到 12-25 为止）、`handoff-20261225-cellular.md`
+与 `handoff-xuanyuan-cellular.md`——那三份里被推翻的说法一律标了「已作废」，不要复活。
 
-## 1. 现状
+## 1. 现状：已打通
 
-**数据链路打通**：在 Xiaomi 15 Ultra（xuanyuan / SM8750）的 Skyward recovery 里，
-注册 → 拿 IP → DNS → ICMP 全程可用。
-
-实测（镜像 `out/skyward-xuanyuan-modecycle-20261226.img`，sha256 `c30ed76e…`，两槽已刷）：
+小米 15 Ultra（xuanyuan / SM8750）的 Skyward recovery 里，**注册 → 拿 IP → DNS → ping 全通**：
 
 ```
-connected: the CMNET … rmnet_skyward holds 100.189.244.23 /32 …
+ping -I rmnet_skyward 223.5.5.5
 4 packets transmitted, 4 received, 0% packet loss
 round-trip min/avg/max = 33/73/106 ms
-rx_packets delta = 4
 ```
 
-冷启动（`fastboot` 直接进 recovery、全程没有起 Android）与「先起 Android 再进 recovery」两条路径
-都能注册并拨通。
+- 冷启动（`fastboot` 直接进 recovery、全程不起 Android）**也能注册**并拨通；
+  「必须先起 Android 才能注册」是错的。
+- 数据链路**多次**实测通过；双卡页面、状态栏新画法、modem 断言后的自动重连均已上机
+  （见 §7）。
+- 界面入口：首页「移动数据」行 → 蜂窝页（见 §6）。
 
-## 2. 四处改动（缺一不可）
+## 2. 正确路线（缺一不可）
 
-| 环节 | 原来 | 现在 | 为什么 |
-|---|---|---|---|
-| 上行 | egress format 走旧 ioctl，APQ 判定分支回成功却不建 pipe（`ipa_tx_dp:2440 pipe 2 not valid`） | 走 V2 请求 `ipa_egress_v2`（ioctl `0x89fe`），并在 `APPS_WAN_PROD`(34) 上自装一条 `act=3` 的 exception 规则 | 不建 pipe 就没有上行 |
-| 下行 | `INGRESS_FORMATS = 0x1e`（无 `AGG_DATA`） | `0x3e`（带 `AGG_DATA`） | 不带该位时驱动自己在 IPA 里拆聚合、按 32 字节 packet status 头解析；这块硬件给的头与假设不符（`trace_pipe` 抓到前 8 字节 `01 00 10 07 08 00 0E 00`），`skb_pull` 反复下溢 → `kernel BUG at include/linux/skbuff.h:2658`、`lr ipa3_wan_rx_pyld_hdlr` |
-| 下行 | rmnet 链路只有内核默认的 `INGRESS_DEAGGREGATION` | 建链时加 `IFLA_RMNET_FLAGS` = `0x11`（`INGRESS_DEAGGREGATION` \| `INGRESS_MAP_CKSUMV5`） | IPA 开了校验和 offload，帧是 **MAP 头(4B) + v5 校验和头(4B) + 载荷**；rmnet 只剥 4 字节，把校验和头当成 IP 头 → 首半字节不是 4 → `__netif_receive_skb_core` 丢弃（`rx_dropped++`、`Ip InReceives=0`） |
-| 注册 | modem 报 online 却没 radio 时，`force_online` 把 online 再发一遍（空操作） | `force_online` 改成真正的模式循环：`DMS SetOperatingMode` 低功耗(0x01) → 2 s → online(0x00) | `registration=not registered packet=detached radio=none` 持续到预算耗尽；只有离开在线模式再回来才重启搜网 |
-| 复位 | modem 断言后 remoteproc 恢复要 `request_firmware(modem.mdt)`，而固件路径开关已被恢复成 `/odm/firmware/o8`（没有 modem.mdt）→ `request_firmware failed -2` → `qcom_check_ssr_status` panic → 看门狗复位 | 新增 `stage_firmware()`：建 `/tmp/skyward-fw`，把 `/vendor/modem_firmware/image` 与 `/vendor/firmware_mnt/image` 两套固件全部符号链接进去，开关指向它并**保持不动** | 实测 modem 断言后 SSR 成功（`remote processor 4080000.remoteproc-mss is now up`），手机不复位 |
+### 2.1 数据通路：四处改动
 
-## 3. 仍存在的限制（未在本次范围内解决）
+| # | 环节 | 原来 | 现在 | 为什么 |
+|---|---|---|---|---|
+| 1 | **上行** | egress format 走旧 ioctl，APQ 判定分支回成功却**不建 pipe**（`ipa_tx_dp:2440 pipe 2 not valid`） | 走 **V2** 请求 `ipa_egress_v2`（ioctl `0x89fe`），并在 `APPS_WAN_PROD`(34) 上**自装一条 `act=3`（exception，无表）的上行过滤规则** | 不建 pipe 就没有上行；上行那张过滤表在手机上由 IPACM 填，**recovery 里没有 IPACM**，只能自己装（`ipa_dflt_wan_ul_rt` 由驱动在第一次被规则命名时创建） |
+| 2 | **下行（格式）** | `INGRESS_FORMATS = 0x1e` | `0x3e`（带 `AGG_DATA`） | 不带该位时驱动自己在 IPA 里拆聚合、按 32 字节 packet status 头解析，而这块硬件给的头与假设不符（`trace_pipe` 抓到前 8 字节 `01 00 10 07 08 00 0E 00`），`skb_pull` 下溢 → `kernel BUG at include/linux/skbuff.h:2658`、`lr ipa3_wan_rx_pyld_hdlr`。带 `AGG_DATA` 后驱动关掉 status 头、把原始聚合缓冲整块交给 rmnet |
+| 3 | **下行（rmnet 链路）** | 只有内核默认的 `INGRESS_DEAGGREGATION` | 建链时加 `IFLA_RMNET_FLAGS` = `0x11`（`INGRESS_DEAGGREGATION` \| `INGRESS_MAP_CKSUMV5`，`struct ifla_rmnet_flags{u32 flags; u32 mask;}` 共 8 字节） | IPA 开了校验和 offload，帧是 **MAP 头(4B) + v5 校验和头(4B) + 载荷**；rmnet 只剥 4 字节时把校验和头当 IP 头 → 首半字节不是 4 → `__netif_receive_skb_core` 丢弃（`rx_dropped++`、`Ip InReceives=0`、kprobe 里 `nrc` 命中而 `iprcv` 不命中） |
+| 4 | **注册** | modem 报 online 却没 radio 时，`force_online` 把 online **再发一遍**（对已 online 的 modem 是空操作） | `force_online` 改成**真正的模式循环**：`DMS SetOperatingMode` 低功耗 `0x01` → 2 s → online `0x00` | `registration=not registered packet=detached radio=none` 会持续到预算耗尽；只有离开在线模式再回来才重启搜网 |
 
-1. **modem 仍会断言**：连接约 178 s 后 modem 固件报
-   `rtsar_framework.c:3546:Smart Transmit License Check Failure Code (1, 1, 1)` 并崩溃。
-   recovery 里没有 SAR 守护进程（`/vendor/bin/qsap_sensors` 因缺 sensors QMI 服务起不来），
-   所以这个许可证校验过不去。**SSR 能自愈（手机不复位），但数据呼叫会断，需要重新拨号。**
-   要长期不掉线，得让 modem 不触发这个校验，或由上层在 SSR 后自动重拨。
-2. **APN 偶发为空**：一轮里出现过 `apn: FAILED: no APN to dial with … Name one with --apn`
-   （卡上 0x002c / 0x002a 的 APN 列表都没读出来），同一轮注册是成功的。属于另一个间歇性问题，
-   尚未定位。
+> 动作码别混：**下行路由规则是 `act=0`（走路由表），上行那条是 `act=3`（exception，不带表）**。
+> 校验器不允许 exception 规则带表索引。早前「把下行也改成 3」那一轮是错的，已回滚。
 
-## 4. 工程状态
+> 实现细节（代码现状）：GRO_HW 仍然开着，所以下行 ingress client 是驱动自己换成的
+> `APPS_WAN_COAL_CONS`(95→pipe 23)，而不是 `APPS_WAN_CONS`(35→pipe 24)——判据只看
+> `pm_stats` 里的 client 名（`SKYWARD_IPA_NO_GRO_HW` 可把它关掉）。下行路由规则按名字
+> `ipa_qmap_hdr` 查回 handle 填进 `hdr_hdl`（`IPA_IOC_GET_HDR`，用完 `PUT_HDR` 归还）。
 
-- 改动已提交：`15f613b fix(cellular): bring the data call up end to end, and keep the phone up when the modem resets`。
-- 三项门禁通过：`cargo clippy --locked --workspace --all-targets -- -D warnings`、
-  `cargo test --locked --workspace`、`cargo ndk … clippy … -D warnings`。
-- 复现步骤（设备侧）：`modem-cycle.sh` → `dial-pmstats.sh`；`run.conf` 里 `SUB=2`、`MAXTRY=3`。
-  冷启动与热启动均可，不再需要「先起 Android」。
+### 2.2 固件：`stage_firmware()`
+
+建 `/tmp/skyward-fw`，把 `/vendor/modem_firmware/image` 与 `/vendor/firmware_mnt/image`
+**两套固件全部符号链接**进去，把 `/sys/module/firmware_class/parameters/path` 指向它并**保持不动**。
+
+原来 modem 启动后会把开关恢复成 `/odm/firmware/o8`，导致 SSR 时
+`request_firmware(modem.mdt)` 失败 → `qcom_check_ssr_status` panic → 看门狗复位。
+保持指向合并目录后，modem 断言时 SSR 能成功（`remote processor 4080000.remoteproc-mss is now up`），
+手机不再整机复位。
+
+### 2.3 会话重连
+
+呼叫保持循环里检测 `call_lost()`（`rmnet_skyward` 不再带地址，或 `remoteproc/state`
+不是 running）→ **不结束会话**，重新 `bring_up` + 拨号，退避 2/4/8/16/30 s，最多 5 次，
+`state="reconnecting"`。
+
+### 2.4 UI
+
+- `App::online()` 作为「有网络」的**单一谓词** = WLAN 已连 || 蜂窝已连；检查更新 / GitHub /
+  SUSFS / KSU / Magisk 等联网门控都用它（没网时不发请求、文案说「没有网络」而不是「失败」）。
+- 状态栏 `Bar.cell: Option<CellMark>`：四柱信号 + **仅在有流量时**显示速率，与 WLAN 标记同区域。
+- `Action::PickCard(slot)`：蜂窝页「使用的卡」选择行。
+- PIN 页：卡要求 PIN 时出现 PIN 行 → 掩码输入页（按槽提交，走 UIM Verify PIN）。
+
+## 3. 未解决 / 待办
+
+1. **选卡仍不生效**（最靠前）。用户选卡 1（页面显示「卡 1 / 已选择」）、卡 1 也显示「就绪」，
+   但呼叫仍落在卡 2（「卡 2 · 使用中」）。已做的修复（**25 s 等待窗口 + 回退 + 每 15 s 检查切回**）
+   **未生效**。两个假设待分辨：
+   - **(a)** 25 s 内卡 1 未就绪 → 回退卡 2，之后的切回逻辑未触发；
+   - **(b)** 卡 1 的「就绪」只是 UIM 卡态就绪、实际未注册附着，用 subscription 1 拨号失败。
+
+   **下一步：先把「选卡等待 / 回退 / 切回」写进 kmsg，再跑一轮分辨。**
+2. **modem 仍会断言**：连接约 **178 s** 后因 **Smart Transmit 断言**
+   （`rtsar_framework.c:3546:Smart Transmit License Check Failure Code (1, 1, 1)`）崩溃；
+   recovery 里没有 SAR 守护进程（`/vendor/sbin/qsap_sensors` 起不来，缺 sensors QMI 服务）。
+   现在 SSR 自愈 + 会话自动重拨，**但呼叫会断一下**。要长期不掉线，得让 modem 不触发这个校验。
+3. **未上机的部分**：
+   - PIN 输入流程（当时两张卡都未要求 PIN）；
+   - 检查更新**真的经蜂窝发出请求**（`online()` 有单测，未在真机点进确认）；
+   - 切卡选择器点开后的交互。
+4. **机型**：`devices/` 下 **22 个机型只有 `xuanyuan.toml` 有 `[modem]` 段**，其余 21 个没配，
+   蜂窝页会显示无 modem。代码是**数据驱动**的（remoteproc 节点名、固件分区/路径/挂载点来自
+   `[modem]`，端点映射运行时从 `pm_stats` 读），给别的机型补 `[modem]` 即可。
+5. **内核依赖**：**不绑定内核版本号**（镜像 `kernel 0 bytes`，用设备自己的内核），
+   但依赖下游 **`ipa_v3` 驱动代际**：`/dev/ipa` ioctl、`rmnet_ipa0` 扩展 netdev ioctl
+   （`0x89fd` / V2 `0x89fe`）、`/sys/kernel/debug/ipa/` 的 `pm_stats` / `ip4_flt` / `stats`。
+   **跨代需重核结构体偏移。**
+
+## 4. 踩过的坑（已作废，别再走）
+
+| 说法 / 做法 | 现状 |
+|---|---|
+| `rx-checksumming` 这个名字 | **已作废**。内核表里是 `rx-checksum`（`net/ethtool/common.c`），`rx-checksumming` 是 userspace `ethtool` 的打印名。名字错 → `GSTRINGS` 查不到 → 整条 GRO_HW 使能放弃 |
+| ethtool ioctl 号 `0x3b`/`0x3c` | **已作废**。正确是 `0x3a`/`0x3b`；写成 `0x3b`/`0x3c` 时每次读都发成写 |
+| 打开 GRO_HW 只是"多一个特性" | **已作废**。它是**覆盖**语义：`APPS_WAN_CONS`(35→pipe 24) 被换成 `APPS_WAN_COAL_CONS`(95→pipe 23)，**pipe 24 根本不建**；内核自建的 `ipa_dflt_wan_rt` 规则写死指向 35 → 指向不存在的 pipe。判据用 `pm_stats` 里的 client 名（`pipe_of` 是静态映射，区分不了） |
+| `hw_tx` / `tx_compl` 上涨 = 包到了 modem | **已作废**。只证明包离开了 AP 的 ring |
+| `ipa3_wwan_register_to_ipa()` 返回 0 = 规则进了硬件 | **已作废**。它只把接口挂进软件链表，一条规则都没提交 |
+| `ipa.rs` 的 `rules in HW = N` 计数 | **已作废**，是解析器的误报，别当判据。要看规则在不在，直接看驱动打印的过滤表 dump（`ep_idx:<n> rule_idx:<i> act:<a> rt_tbl_idx:<t>`） |
+| `DOWNLINK_PIPE=10` | **已作废**：端点 10 不存在（本机没有任何 client 持有 pipe 10）。代码仍会先找它，找不到就回落到 `Q6_WAN_PROD`(52)→端点 12 |
+| 把下行路由到 client 53 | **已作废**：53 是 modem 的**上行消费者**，指向它等于把下行送回 modem。自建下行路由默认停用，用内核建的 `ipa_dflt_wan_rt` |
+| MHI proxy 链（`MHI_READY_IND` → `MHI_ALLOC_CHANNEL` → 建链） | **本机不走**：`qcom,ipa-mhi-proxy` 在 recovery 与 Android 的 DT 里都没有，驱动默认 false，总闸关着。`mhip_gsi_stats` 全 0 是预期值 |
+| 「必须先起 Android 才能注册」 | **已作废**：冷启动（fastboot 直接进 recovery）也能注册 |
+| `ipa3_handle_indication_req:149 not send indication` | **良性**，不是故障 |
+| `adb devices` 空 = 手机重启了 | **错**：先看 `Get-PnpDevice` 里还有没有 `Android ADB Interface`。有 → adb server 自己挂了，`adb reconnect offline` 或重启 adb server 即可，**不用重启手机** |
+| 定时抄 `trace` 抓崩溃 | **会漏**：崩溃前最后几毫秒必须用 `trace_pipe`（`cat trace_pipe >> /data/... &` + 每 0.2 s `sync`） |
+| 开机就挂 kprobe | **挂不上**：`ipam` 符号在 dial 载入模块前不在 `/proc/kallsyms`，要等模块加载后再挂；recovery 开机默认不挂 tracefs，先 `mount -t tracefs tracefs /sys/kernel/tracing` |
+| 每轮 `dial` 后约 178 s 的复位 = hang_detect / SSR / 主动 reboot | **已作废**。根因是 modem **Smart Transmit 断言** → remoteproc 恢复失败（固件路径被改回 `/odm/firmware/o8`）→ panic → 看门狗复位；已由 §2.2 + §2.3 兜住 |
+| `resolve_apn()` 的返回值就是 APN | **已作废**：它返回「APN, from 来源」描述串，CLI 曾把它当 APN 发出去（已修：按 `", from "` 截断取裸名） |
+| `wan_rx` / `hw_stats/drop` 的 `drop_packet_cnt` / `tbl_ref` / `ipa3_rt_read_tbl_from_hw ... invalid rt tbl addr` / `ipa/msg` 表 | 都是**假判据**（健康 Android 上同样为 0 或同样出现）。唯一有区分力的下行判据是 `rmnet_*` 的 `rx_packets`（配 `ping -I rmnet_skyward`） |
 
 ## 5. 调试方法论（这次学到的，省得重走）
 
@@ -58,9 +119,11 @@ rx_packets delta = 4
   按定时抄 `trace` 会漏掉崩溃前几十毫秒的事件。
 - **判断下行是否真通**：看 `ping` 结果 + `rmnet_skyward` 的 `rx_packets`/`rx_bytes`；
   `rx_dropped` 与 `/proc/net/snmp` 的 `Ip InReceives` 用来区分「到了网卡」还是「进了 IP」。
-- **手机「消失」先查 adb server**：`adb devices` 空但 `Get-PnpDevice` 里还有
-  `Android ADB Interface`（同一台机器）时，是 adb server 挂了，不是手机重启；
-  `adb reconnect offline` 或重启 adb 即可。
+- **手机「消失」先查 adb server**（见 §4 表）。
+- **门禁**：`skyward-programs` 两个测试各约 390 s，整套 `cargo test` 会超时——要
+  `cargo test --locked --workspace --exclude skyward-programs` 再单独跑它；
+  `sntp` 的等待超时测试在并行负载下偶发失败（单跑能过）。
+  UI crate 是 android-only，用 `cargo ndk … clippy --all-targets` 验证。
 
 ## 6. 界面：双卡、SIM PIN、状态栏
 
@@ -68,26 +131,47 @@ rx_packets delta = 4
 
 ![未开启时的蜂窝页](screenshots/cellular-off.png)
 
-- 首页「移动数据」行（[截图](screenshots/cellular-home.png)）打开蜂窝页：开关、
-  **每张卡一段**（状态、剩余 PIN 尝试次数、运营商、信号、制式）、**「使用的卡」**
-  选择行（副标题写明自动规则：上次连接成功的卡）、APN 行（名称与来源）。
+- 首页「移动数据」行（[截图](screenshots/cellular-home.png)）→ 蜂窝页：
+  - 开关；
+  - **卡 1 / 卡 2 各一段**：状态、剩余 PIN 次数、运营商、信号、制式；
+  - **「使用的卡」选择行**；
+  - **APN 行**（名称与来源）。
 - 后端 `View`/`CardView` 快照 + `view()`/`start(subscription, apn)`/`stop()`/
   `verify_pin(slot, pin)`；宿主每秒注入，UI 不阻塞。
-- **「有网络」只有一个谓词**：`App::online()` = WLAN 已连 **或** 蜂窝已连接。
-  检查更新、GitHub、SUSFS/KSU、Magisk 等要连服务器的页面都用它，所以只有数据
-  呼叫时这些功能照常可用。
-- 状态栏 `Bar.cell: Option<CellMark>`：四柱信号 + 数据图标/速率，与 WLAN 标记
-  并排；没有 modem、没有呼叫、卡被 PIN 挡住时不显示。
-- 卡要求 PIN 时出现 PIN 行 → 掩码输入页（显示是哪个槽、还剩几次）→ 按槽提交，
+- **「有网络」只有一个谓词**：`App::online()` = WLAN 已连 **或** 蜂窝已连。
+  检查更新、GitHub、SUSFS/KSU、Magisk 等要连服务器的页面都用它，所以只有数据呼叫时
+  这些功能照常可用；**没网时不发请求、文案说「没有网络」而不是「失败」**。
+- 状态栏 `Bar.cell: Option<CellMark>`：**四柱信号 + 仅在有流量时显示速率**，
+  与 WLAN 标记在**同一区域**；没有 modem、没有呼叫、卡被 PIN 挡住时不显示。
+- 卡要求 PIN 时出现 **PIN 行 → 掩码输入页**（显示是哪个槽、还剩几次）→ 按槽提交，
   由 `unlock()` 走 UIM Verify PIN；PUK/blocked 只提示、不给输入框。
 
 ## 7. 上机验证（2026-12-26）
 
-镜像 `out/skyward-xuanyuan-ui2-20261226.img`（sha256 `40eecfa6…`，两槽已刷）。
+**已验证**：
 
-打开开关后实测：状态「已连接」；卡 1「就绪」、剩余 PIN 3 次；卡 2「使用中」、
-就绪、5G NR、剩余 PIN 3 次；「使用的卡：卡 2 / 自动：上次连接成功的卡」；APN
-`CMNET`（来自 SIM 卡自带的配置）；状态栏出现信号格与 `0.00 KB/s` 数据速率。
+- 数据链路（**多次**）；
+- 冷启动注册（fastboot 直接进 recovery，不起 Android）；
+- 双卡页面显示：卡 1「就绪」、剩余 PIN 3 次；卡 2「使用中」、就绪、5G NR、剩余 PIN 3 次；
+  「使用的卡：卡 2 / 自动：上次连接成功的卡」；APN `CMNET`（来自 SIM 卡自带配置）；
+- 状态栏新画法：四柱信号与速率同组，**无孤立 `0.00 KB/s`**；
+- modem 断言后**自动重连**（SSR 自愈 + 会话重拨）。
 
-**尚未上机验证**：PIN 输入流程（当时两张卡都未要求 PIN）、检查更新真的经蜂窝
-发出请求（`online()` 有单测）、切卡选择器点开后的交互。
+**未上机**（明确标注，别当已验证）：
+
+- PIN 输入流程（当时两张卡都未要求 PIN）；
+- 检查更新真的经蜂窝发出请求（`online()` 只有单测）；
+- 切卡选择器点开后的交互；
+- **选卡本身仍不生效**（见 §3 第 1 项），25 s 等待 + 回退 + 切回的修复尚未分辨出原因。
+
+## 8. 工程状态
+
+- 相关提交（`main`）：
+  `15f613b`（数据通路端到端 + modem 复位后不复位）、
+  `de8629b` / `fc3fd12`（文档）、
+  `546b78b` / `0b771dd` / `bc47dbe`（蜂窝页、双卡、PIN、状态栏、`online()`）、
+  `b9213a8`（modem 复位后自动重拨 + `no_network` 文案）、
+  `618d051`（选卡优先与状态栏分组；**其选卡部分上机未生效**）。
+- 门禁见 §5；UI 走 `cargo ndk … clippy --all-targets`。
+- 复现：设备侧 `modem-cycle.sh` → `dial-pmstats.sh`；`run.conf` 里 `SUB=2`、`MAXTRY=3`。
+  冷启动与热启动均可。

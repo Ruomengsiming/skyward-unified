@@ -1,7 +1,25 @@
-# 交接 — 2026-12-25 蜂窝下行会话
+# 交接 — 2026-12-25 蜂窝下行会话（过程记录，结论已过时）
+
+> ## ⚠ 最终结论见 [cellular-conclusion.md](cellular-conclusion.md)
+>
+> 蜂窝数据 **2026-12-26 已打通**。本文只是 2026-12-25 那一天的会话记录，**§1 现状、§3 的
+> 「已改未验证」、§5 的下一步全部已被取代**，不要照着往下做。仍然有效的是：
+>
+> - **§4「被推翻的旧结论」表** —— 已并入 `cellular-conclusion.md` §4，继续作废。
+> - **§2 的两条**：`rx-checksum` 这个名字（内核表里是 `rx-checksum`，不是 `rx-checksumming`）、
+>   GRO_HW 是**覆盖**语义（`APPS_WAN_COAL_CONS`(95→pipe 23) 换掉 `APPS_WAN_CONS`(35→pipe 24)，
+>   pipe 24 根本不建；判据看 `pm_stats` 的 client 名）。§2 的第三条（rt 规则按名字
+>   `ipa_qmap_hdr` 取 handle 填 `hdr_hdl`）在最终实现里仍在用。
+> - **§7 的非致命噪声**（`mhip_gsi_stats` 全 0 是预期值，MHI proxy 本机不走）。
+>
+> **最终的正确路线是四处改动**（上行 V2 `0x89fe` + `APPS_WAN_PROD`(34) 上 `act=3` exception 规则、
+> 下行 `INGRESS_FORMATS` `0x3e` 带 `AGG_DATA`、rmnet `IFLA_RMNET_FLAGS = 0x11`、`force_online`
+> 模式循环）**加 `stage_firmware()` 与会话自动重连**，见 `cellular-conclusion.md` §2。
+> §3 那条「上行过滤规则的竞态」不是根因——上行那张过滤表在手机上由 IPACM 填，recovery 里没有
+> IPACM，规则没人发，只能自己装（`APPS_WAN_PROD`(34) 上一条 `act=3` exception 规则）。
 
 本文件只覆盖 **2026-12-25 这一天的会话**。更早的历史在 `handoff-xuanyuan-cellular.md` 与
-`cellular-downlink-results.md`，那份文档仍然有效，但其中的部分判断已被本文件 §4 推翻。
+`cellular-downlink-results.md`。
 
 ## 1. 一句话现状
 

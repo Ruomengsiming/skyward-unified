@@ -1,4 +1,26 @@
-# 交接 — xuanyuan 蜂窝下行
+# 交接 — xuanyuan 蜂窝下行（上一版，结论已过时）
+
+> ## ⚠ 最终结论见 [cellular-conclusion.md](cellular-conclusion.md)
+>
+> 蜂窝数据 **2026-12-26 已打通**（注册 → IP → DNS → ping 全通，冷启动也行）。本文是
+> 2026-12-24 重写的那一版，**§一「现状」、§五「已知结论」、§六「下一步」全部已过时**，别再照着做。
+> 正确路线、踩过的坑、未解决项以 `cellular-conclusion.md` 为准。
+>
+> 仍然有效、可以继续当操作手册读的部分：**§二 环境、§三 硬约束、§四 固定流程**（但「结束后约 88 s
+> 整机复位是常态」已不成立——`stage_firmware()` 之后 SSR 能自愈、手机不复位）、**§六点五 子智能体分档、
+> §七 踩过的坑**。
+>
+> 其中已被取代的关键判断：
+> - ~~「下行恒为 0，根因在 modem 侧，AP 侧没有可调余地」~~ —— 根因在 AP 侧三处配置：上行 egress
+>   format 走旧 ioctl 不建 pipe（要 V2 `0x89fe` + `APPS_WAN_PROD`(34) 上一条 `act=3` exception
+>   规则）、下行 `INGRESS_FORMATS` 缺 `AGG_DATA`（`0x1e` → `0x3e`）、rmnet 链路缺
+>   `IFLA_RMNET_FLAGS = 0x11`（`INGRESS_MAP_CKSUMV5`）；注册要 `force_online` 真正做模式循环。
+> - ~~「动作码 0 是对的，3 是异常通道，别再改」~~ —— 分两条看：**下行路由规则 `act=0` 是对的**；
+>   **上行那条 `act=3`（exception，无表）是最终路线的一部分**。两者不冲突。
+> - ~~「必须先起一次 Android 再进 recovery」~~ —— 冷启动也能注册（§四 第 1 条当时已改对）。
+> - 判据类仍有效的只有：唯一有区分力的下行判据是 `rmnet_*` 的 `rx_packets`；`wan_rx` /
+>   `drop_packet_cnt` / `tbl_ref` / `ipa/msg` 表 / `rules in HW` 全是假判据；端点 10 不存在；
+>   不要把下行路由到 client 53；MHI proxy 链本机不走。
 
 给在新会话里接着干的人。这份文档自包含；**结论与证据汇总另有一份**
 [cellular-downlink-results.md](cellular-downlink-results.md)。原始日志（约 8.8 MB）在开发机工作面上，

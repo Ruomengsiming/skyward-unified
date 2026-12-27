@@ -1,6 +1,8 @@
-# 交接文档 — 2026-12-22（本机收工）
+# 交接文档 — 最终状态（2026-12-26）
 
 给换到另一台电脑继续的人（或 agent）。这份文档**要推到仓库里**，否则另一台机器读不到。
+蜂窝这条线的**唯一最终结论**是 [cellular-conclusion.md](cellular-conclusion.md)（正确路线、
+踩过的坑、未解决项都在那里）；本文是总交接，只做摘要与指路。
 
 ---
 
@@ -10,163 +12,178 @@
 | --- | --- |
 | 仓库 | `Ruomengsiming/skyward-xuanyuan`（main，去敏化后历史） |
 | 本机 checkout | WSL `~/build/skyward-xuanyuan`（Ubuntu-24.04） |
-| Windows 工作面 | `E:\MiMoProject\Xiaomi15Ultra`（**非 git**，657 MB 研究工作面，只作素材来源） |
+| Windows 工作面 | `E:\MiMoProject\Xiaomi15Ultra`（**非 git**，只作素材来源） |
 | NDK | `~/android-ndk-r29`（本机曾缺 `linux-x86_64/bin`，已从 `ndk-r29-linux.zip` 补回，含 21 个软链） |
 | GitHub token | `E:\MiMoProject\Xiaomi15Ultra\port\github-token` — **绝不入库**；`_andrel_token.sh` 会把它注入构建产物 |
 | 设备 | 小米 15 Ultra `22ddc3a6`（xuanyuan）。**`7395f737` 是 MIX 4，绝对不要碰**，两台可能同时在线，命令必须显式 `-s` |
+| 行尾 | 该仓**工作树是 CRLF、索引是 LF**；编辑后把改过的文件转回 LF |
 
-**换机器接续的规矩**（仓库 `docs/STATUS.md` 已有，这里重复）：开工 `git pull --ff-only`，收工 `git push`；未完成走 WIP 分支 commit，不用 `git stash`（不跨机）。
-
----
-
-## 二、本轮已合入 main 的东西
-
-`main` = `d1b581f`。按时间顺序：
-
-| PR | 内容 |
-| --- | --- |
-| #1 | `docs`：KSU LKM 支线结论、WLAN/安全元件根因、双槽刷写 |
-| #2 | `fix(charging)`：开机第一帧被 `charging::start` 同步 raise 挡了 92.8 秒 → 两次 raise 都放线程 |
-| #3 | `fix(ipa)`：`PUT_RT_TBL` 载荷改与 `GET` 同构 + `rules in HW` 判别器 + `install` 幂等；`docs` 把 P1 从"已确认故障"降为"未证实假设" |
-| #4 | `fix(ipa)`：判别器按 `rule_idx` 计数（本内核印 `rt_tbl_idx` 不印 `rt_tbl_hdl`，旧计数恒为 0） |
-| #5 | `fix(ipa)`：下行规则改装到"下行到达的那条管"，client 改为**探测**而非硬编码 |
-| #6 | `feat(ipa)`：`--flt-probe` 一次性探测 16 个 client 哪些接受规则 |
-| #7 | `fix(cellular)`：`sim()` 绑定卡未就绪时回退到已就绪的卡，`bind()` 跟随实际用卡 |
-| #8 | `feat(cellular)`：打印 `OpenDataPort` 回复、`SetDataFormat` 后回读、握手检索从 4 个关键词扩到 12 个 |
-| #9 | `feat(cellular)`：`--port-probe` 一次 dial 试 7 种 `OpenDataPort` 请求形状，**判据换成"`GetDataFormat` 能否回读"** |
-| #10 | `fix(cellular)`：修正两处读错 TLV——`data_port` 不再读规范里不存在的 port id；`data_format` 改从 `0x11` 读链路层协议（`0x02` = raw-ip） |
-
-另有两次 `docs` 提交：交接文档建立、`/data` 落盘与通知流程。
+**换机器接续的规矩**（仓库 `docs/STATUS.md` 已有，这里重复）：开工 `git pull --ff-only`，
+收工 `git push`；未完成走 WIP 分支 commit，不用 `git stash`（不跨机）。
 
 ---
 
-## 三、蜂窝：已确认的事实（别重复验证）
+## 二、最终状态速览
 
-### 判据（这条最重要）
-
-**唯一可用的下行判据是 `rmnet_*` 的 `rx_packets`（分地址族）。** 下面四个在**健康**的 Android 链路上同样是假的，全部已证伪：
-
-- `wan_rx` —— 实测 Android 上 `hw_tx=466763`、`tx_compl=468620`、搬了 1.74 GB，而 `wan_rx=0`
-- `APPS_WAN_CONS drop_packet_cnt` —— `enable_drop_stats` 是 `--w--w----` 写专用，读回 `Invalid argument`，统计根本没开
-- `tbl_ref` —— 健康链路上四张表全为 0
-- `ipa3_rt_read_tbl_from_hw ... invalid rt tbl addr` —— 健康链路上照样出现
-
-`docs/STATUS.md` 的"判据要点"里本来就写了要用 `rx_packets`，但 P1 的结论却是用 `wan_rx` 写的——**这是自相矛盾，已在 PR #3 修正**。
-
-### 下行到底卡在哪（当前最有力的证据）
-
-- **规则能进硬件**：`rules in HW = 1 (before 0, after 1; rt_tbl_idx: {12:1})`
-- **拓扑是对的**：`endpoint: rmnet_ipa0 reports endpoint 1 on pipes 2/24`；`ipa_dflt_wan_rt`（tbl 12）是 `dst:35 → ep:24`、`hdr_ofst:0`、`attrib_mask 00000002/00000000`，**与 Android 逐字段相同**
-- **链路是通的**：mux 绑定、聚合格式、地址、默认路由、modem 报 `connected` 都有；回退到 `PIPES=(2,20)` 没有发生
-- **但下行仍 0**：绑接口 ping `5 sent / 0 received`，`rxPackets 0→0`，`txPackets` 正常增长
-- **16 个持有 pipe 的 client 里只有 4 个接受规则**：`12→6`、`18→1`、`34→2`、`52→12`；其余 12 个一律 `EPERM`，**含 `35→24`（APPS_WAN_CONS，路由表指向的消费端）与 `53→22`**
-
-**结论**：过滤规则的位置基本可以排除（装在 `12` 上拓扑正确、规则确实进了硬件、下行仍 0）。`EPERM` 落在 CONS 端大概率是正常的——过滤规则本来就只加在生产端。**方向应转向 modem 那一侧没把下行送进 IPA。**
-
-`hdr_ofst:18` 那个假设**已证伪**：它属于 `COMRTBLLANv4`（tbl 13），不在 WAN 路径上；`ipa_dflt_wan_rt` 两侧都是 `hdr_ofst:0`。
-
-**请求形状也已排除**：`--port-probe` 试了 7 种 `OpenDataPort` 请求形状**加基线**，`GetDataFormat` **一律回 `QMI_ERR_48`**——**包括形状 E，也就是 dial 自己在用、上行一直靠它跑的那个**。所以形状不是原因；同时也说明 `GetDataFormat` 不适合当"端口是否存在"的探针，它不区分形状。
-
-**剩下的硬信号**：IPA `msg` 表 **62 项全部 `W:0 R:0`**（Android 正常态是 `msg[39: IPA_SET_MTU] W:41 R:41`）。驱动与 modem 固件整次开机零交互。
-
-### 新阻塞：recovery 里 modem 注册不上（2026-12-23 实测）
-
-三次尝试**全部**卡在注册闸门：`registration=not registered packet=detached **radio=none**` 持续 75 秒后放弃，**从未发起数据呼叫**。所以 `data-port:` / `format:` 两行根本没执行到，**PR #10 的两个回读修正至今未被真机验证**（对照基线：修正前是 `... names no port id at all` 与 `... its link layer protocol is no link layer protocol named at all`，新版输出必须与这两句不同）。
-
-关键对照：**同一台手机在 Android 里双卡 `LOADED,LOADED`、`LTE,NR_SA` 都注册上了**。所以 modem 与 SIM 本身没坏，问题在 recovery 这条路径上。
-
-而且**之前几轮 recovery 是能注册的**（`radio=lte`，4 秒成功），所以这不是结构性缺陷，是状态相关。
-
-两个互斥候选，**尚未定**：
-
-- **A（优先）**：recovery 里 slot 1 卡在 `initializing (0 tries)`，而 Android 里它是 `LOADED`；之前成功那几轮恰恰是 slot 1 就绪时。这条能解释"为什么以前能、现在不能"。
-- **B**：运营商软件配置（carrier MBN / QMI PDC `0x50`）没被激活。dmesg 显示 `tftp_server` 确实读了硬件射频配置 `/vendor/modem_firmware/image/modem_pr/mcfg/configs/mcfg_ddr/rf/rf_config_1205_0_0.mbn`（**文件存在**，该目录共 41 个），所以不是文件缺失；但 `mcfg_sw`（运营商软件层）只有 `generic` 加几个 txt，而那一层在 Android 上靠 PDC 主动激活。这与 MIX 4 那条线早前的结论一致。缺点是解释不了"以前为什么能通"。
-
-另：modem 首次启动会失败（`request_firmware failed: -2` → `Boot failed: -2`），靠 `remoteproc-retry` 才 `is now up`；**冷启动时 dial 必被注册闸门拒，脚本要带重试（3 次、间隔 15 s）**。
-
-### 三个可直接用的抓手
-
-1. **`WDA 0x0020 SetDataFormat` 与 `DPM 0x0020 OpenDataPort` 的参数**（`cellular.rs:2847` / `2879`）是否让 modem 认为下行该走这条管
-2. **modem↔IPA 握手为什么只留下一行 `register to IPA`**——`ipa-stats-after` 找握手只找到它
-3. **`ipa-stats` 读不到 CONS pipe**（日志原话：`names no CONS pipe, holding no reading this knows`），所以下行侧计数一直是盲的，这个诊断盲区本身该补
+- **蜂窝数据已打通**（xuanyuan / 小米 15 Ultra，2026-12-26）：注册 → IP → DNS → ping 全通，
+  `ping -I rmnet_skyward 223.5.5.5` → `4 packets transmitted, 4 received, 0% packet loss`，
+  RTT 33–106 ms。**冷启动**（fastboot 直接进 recovery、不起 Android）也能注册。
+- **界面**：首页「移动数据」行 → 蜂窝页（开关、卡 1/卡 2 各一段、使用的卡、APN）→ PIN 行 →
+  掩码输入页；状态栏四柱信号 + 仅在有流量时显示速率；`App::online()` = WLAN 已连 || 蜂窝已连。
+- **仍未解决**：选卡不生效（最靠前）；modem 约 178 s 后 Smart Transmit 断言（已能自动重连，
+  但呼叫会断一下）；PIN 输入 / 经蜂窝检查更新 / 切卡交互未上机；只有 `xuanyuan.toml` 配了 `[modem]`。
+- **其它已定结论**（充电、开屏卡顿、KSU LKM、WiFi 开关、解密）仍成立，见第四节。
 
 ---
 
-## 四、其它已定的结论
+## 三、蜂窝（已打通）
 
-- **充电**：投票在写、回读成功，**但电池仍不进电**（用户真机判定为最终答案）。recovery 里 `usb/current_now` 读到 **0 µA**，而 Android 里同节点约 890 mA —— **这条判据在 recovery 里可能根本不成立**。原装充电器对照实验仍挂着；上游 PR（`kirklin/skyward` #142）仍 open，其正文自己写着 xuanyuan 的 900 mA "still being confirmed"。
-- **开屏卡顿已修**：`bring_up` 末尾的 `charging::start` 把第一次 raise 跑在启动线程上，实测挡住第一帧 92.8 秒（`recovery up` 3.06s → `the pages speak` 101.75s），而 adb 10.9s 就绪。两次 raise 已放同一线程。
-- **手工 KernelSU LKM 路线不可行**：stock 内核不导出约 35 个 SELinux/LSM/audit 符号，`insmod` 在符号解析阶段被拒。结论在 `docs/sukisu.md` §9。**不要恢复 `docs/kernelsu.md`**（它在 Magisk 移植时被有意删除）。
-- **WiFi 开关能否活过刷机：不稳定**。同一天两轮，一轮刷完变回 `true`，一轮保持 `false`。每次进 recovery 都要实测，不能假设。
-- **解密没有坏**。首页显示"已解密"，dmesg 里零行 `refuse`，`secure_element` 与 `weaver_hal` 都注册成功。用户拍板：能用就不追。
+### 3.1 正确路线（缺一不可）
+
+1. **上行**：egress format 走 V2 请求 `ipa_egress_v2`（ioctl `0x89fe`）；并在 `APPS_WAN_PROD`(34)
+   上**自装一条 `act=3`（exception，无表）的上行过滤规则**。旧 ioctl 在 APQ 判定分支回成功却
+   不建 pipe（`ipa_tx_dp:2440 pipe 2 not valid`）。
+2. **下行格式**：`INGRESS_FORMATS` `0x1e` → `0x3e`（带 `AGG_DATA`）。不带该位时驱动自己在 IPA
+   里拆聚合 + 按 32 字节 packet status 头解析，而这块硬件给的头与假设不符（抓到前 8 字节
+   `01 00 10 07 08 00 0E 00`），`skb_pull` 下溢 → `kernel BUG at include/linux/skbuff.h:2658`、
+   `lr ipa3_wan_rx_pyld_hdlr`。带 `AGG_DATA` 后驱动关 status 头、把原始聚合缓冲整块交给 rmnet。
+3. **rmnet 链路**：建链时加 `IFLA_RMNET_FLAGS` = `0x11`（`INGRESS_DEAGGREGATION` |
+   `INGRESS_MAP_CKSUMV5`，`struct ifla_rmnet_flags{u32 flags; u32 mask;}` 8 字节）。IPA 开了校验和
+   offload，帧是 MAP 头(4B)+v5 校验和头(4B)+载荷；rmnet 只剥 4 字节时把校验和头当 IP 头 →
+   首半字节不是 4 → `__netif_receive_skb_core` 丢弃（`rx_dropped++`、`Ip InReceives=0`、
+   kprobe 里 `nrc` 命中而 `iprcv` 不命中）。
+4. **注册**：`force_online` 从「再发一遍 online」改成真正的模式循环（`DMS SetOperatingMode`
+   低功耗 `0x01` → 2 s → online `0x00`）。对已 online 的 modem 再发 online 是空操作。
+5. **固件**：新增 `stage_firmware()`：建 `/tmp/skyward-fw`，把 `/vendor/modem_firmware/image` 与
+   `/vendor/firmware_mnt/image` 两套固件全符号链接进去，把
+   `/sys/module/firmware_class/parameters/path` 指向它并**保持不动**。原来 modem 启动后把开关恢复成
+   `/odm/firmware/o8`，SSR 时 `request_firmware(modem.mdt)` 失败 → `qcom_check_ssr_status` panic →
+   看门狗复位。
+6. **会话重连**：呼叫保持循环里检测 `call_lost()`（`rmnet_skyward` 不再带地址，或
+   `remoteproc/state` 不是 running）→ 不结束会话，重新 bring_up + 拨号，退避 2/4/8/16/30 s，
+   最多 5 次，`state="reconnecting"`。
+7. **UI**：`App::online()` 单一谓词；状态栏 `Bar.cell: Option<CellMark>`；`Action::PickCard(slot)`；
+   PIN 页；`no_network` 文案（没网时不发请求、不说「失败」）。
+
+> 动作码别混：**下行路由规则 `act=0`（走表）**，**上行那条 `act=3`（exception，不带表）**。
+> 早前「把下行也改成 3」的那轮是错的，已回滚。
+
+### 3.2 仍未解决 / 待办
+
+1. **选卡仍不生效**：用户选卡 1（页面「卡 1 / 已选择」）、卡 1 也「就绪」，但呼叫仍落在卡 2
+   （「卡 2 · 使用中」）。已做的修复（**25 s 等待窗口 + 回退 + 每 15 s 检查切回**）**未生效**。
+   两个假设待分辨：**(a)** 25 s 内卡 1 未就绪 → 回退卡 2，之后切回逻辑未触发；**(b)** 卡 1 的
+   「就绪」只是 UIM 卡态就绪、实际未注册附着，用 subscription 1 拨号失败。
+   **下一步：先把「选卡等待 / 回退 / 切回」写进 kmsg，再跑一轮分辨。**
+2. **modem 仍会断言**：连接约 178 s 后因 Smart Transmit 断言（recovery 里没有 SAR 守护进程，
+   `/vendor/sbin/qsap_sensors` 起不来）；现在 SSR 自愈 + 会话自动重拨，**但呼叫会断一下**。
+3. **未上机**：PIN 输入流程（两张卡当时都未要求 PIN）；检查更新真的经蜂窝发请求（未在真机点进确认）；
+   切卡选择器点开交互。
+4. **机型**：`devices/` 下 22 个机型只有 `xuanyuan.toml` 有 `[modem]` 段，其余 21 个没配，蜂窝页会
+   显示无 modem。代码是数据驱动的（remoteproc 节点名、固件分区/路径/挂载点来自 `[modem]`，
+   端点映射运行时从 `pm_stats` 读）。
+5. **内核依赖**：不绑定内核版本号（镜像 `kernel 0 bytes`，用设备自己的内核），但依赖下游 `ipa_v3`
+   驱动代际（`/dev/ipa` ioctl、`rmnet_ipa0` 扩展 netdev ioctl `0x89fd`/V2 `0x89fe`、
+   `/sys/kernel/debug/ipa/` 的 `pm_stats`/`ip4_flt`/`stats`）。**跨代需重核结构体偏移。**
+
+### 3.3 踩过的坑（已作废，别再走）
+
+| 说法 / 做法 | 现状 |
+|---|---|
+| `rx-checksumming` | **已作废**：内核表里是 `rx-checksum`，不是 `rx-checksumming` |
+| ethtool ioctl 号 `0x3b`/`0x3c` | **已作废**：正确是 `0x3a`/`0x3b`，写错时每次读都发成写 |
+| GRO_HW 只是"多一个特性" | **已作废**：它是**覆盖**语义，`APPS_WAN_CONS`(35→pipe 24) 被换成 `APPS_WAN_COAL_CONS`(95→pipe 23)，pipe 24 根本不建；内核自建 `ipa_dflt_wan_rt` 写死指向 35 → 指向不存在的 pipe。判据用 `pm_stats` 里的 client 名 |
+| `hw_tx`/`tx_compl` 上涨 = 包到了 modem | **已作废**：只证明离开 AP 的 ring |
+| `ipa3_wwan_register_to_ipa()` 返回 0 = 规则进硬件 | **已作废**：只挂软件链表，一条规则都没提交 |
+| `ipa.rs` 的 `rules in HW = N` | **已作废**：解析器误报，别当判据 |
+| `DOWNLINK_PIPE=10` | **已作废**：端点 10 不存在（本机没有 client 持有 pipe 10），代码找不到就回落到 `Q6_WAN_PROD`(52)→端点 12 |
+| 把下行路由到 client 53 | **已作废**：53 是 modem 的上行消费者 |
+| MHI proxy 链 | **本机不走**：`qcom,ipa-mhi-proxy` 两边 DT 都没有 |
+| 「必须先起 Android 才能注册」 | **已作废**：冷启动也行 |
+| `ipa3_handle_indication_req:149 not send indication` | **良性** |
+| `adb devices` 空 = 手机重启 | **错**：`Get-PnpDevice` 里还有 `Android ADB Interface` 时是 adb server 挂了，`adb reconnect offline` 或重启 adb server 即可（不是手机重启） |
+| 定时抄 `trace` 抓崩溃 | **会漏**：崩溃前最后几毫秒必须用 `trace_pipe`；kprobe 只能等模块加载后挂（`ipam` 符号在 dial 载入前不在 `/proc/kallsyms`）；recovery 开机默认不挂 tracefs，要先 `mount -t tracefs tracefs /sys/kernel/tracing` |
+| 每轮 dial 后约 178 s 的复位 = hang_detect / SSR / 主动 reboot | **已作废**：根因是 modem Smart Transmit 断言 → remoteproc 恢复失败 → panic（已由 `stage_firmware()` + 会话重连兜住） |
+| `resolve_apn()` 的返回值就是 APN | **已作废**：它返回「APN, from 来源」描述串，CLI 曾把它当 APN 发出去（已修：按 `", from "` 截断取裸名） |
+| `wan_rx` / `drop_packet_cnt` / `tbl_ref` / `invalid rt tbl addr` / `ipa/msg` 表 | 都是假判据；唯一有区分力的下行判据是 `rmnet_*` 的 `rx_packets` |
 
 ---
 
-## 五、SIM / 双卡（进行中的改动）
+## 四、其它已定的结论（仍成立）
 
-真机实测，卡状态在两次尝试里完全相同，唯一变的是绑哪张：
-
-```
-dial: subscription 2  →  slot 1 ready (3 tries); slot 2 initializing (0 tries)  →  失败（等满 90s）
-dial: subscription 1  →  slot 1 ready (3 tries); slot 2 initializing (0 tries)  →  成功（waited 0 s）
-```
-
-**不是"卡槽轮换"**（我先前判断错了）：是 **slot 2 一直卡在 `initializing (0 tries)`**。用户解释是信号——他那个位置电信一般只到 4G、移动能到 5G，注册快慢有别；**注册配置默认偏 5G，实际 4G 注册更快**（实测成功的那次 `radio=lte`）。
-
-代码缺口：`sim()`（`cellular.rs:1966`）只等绑定那张，**等不到就失败、不回退**；`bind()`（`cellular.rs:2274`）把数据通路绑死到该 subscription。所以"某张卡慢"被放大成"dial 必然失败"。
-
-**改动要点**（`fix/sim-ready-fallback`）：绑定卡未就绪且另一张 `ready` 就换卡并明确报告；**`bind()` 必须跟着换**（`dialing()` 里 `sim()` 只返回 `String`，选定卡要传回来）；`pin_required`/`puk_required`/`blocked` 仍必须 bail；两张都 ready 优先用绑定的。
-
-**双卡适配（P4）本身仍未做**：subscription 切换 UI、两槽分别拨号、APN 按卡区分都还没实现。
+- **充电**：投票在写、回读成功，**但电池仍不进电**（用户真机判定为最终答案）。recovery 里
+  `usb/current_now` 读到 **0 µA**，而 Android 里同节点约 890 mA —— **这条判据在 recovery 里可能
+  根本不成立**。原装充电器对照实验仍挂着；上游 PR（`kirklin/skyward` #142）仍 open。
+- **开屏卡顿已修**：`bring_up` 末尾的 `charging::start` 把第一次 raise 跑在启动线程上，实测挡住
+  第一帧 92.8 秒；两次 raise 已放同一线程（`b3c9758`）。
+- **手工 KernelSU LKM 路线不可行**：stock 内核不导出约 35 个 SELinux/LSM/audit 符号。结论在
+  `docs/sukisu.md` §9。**不要恢复 `docs/kernelsu.md`**（Magisk 移植时被有意删除）。
+- **WiFi 开关能否活过刷机：不稳定**。每次进 recovery 都要实测，不能假设。
+- **解密没有坏**。首页显示"已解密"，dmesg 零行 `refuse`。用户拍板：能用就不追。
 
 ---
 
-## 六、操作要点（踩过的坑）
+## 五、操作要点（踩过的坑）
 
 ### 调试产物一律落 `/data`，不要落 `/tmp`
 
-**modem 会把 recovery 带崩重启**，而 `/tmp` 是 tmpfs——崩一次，脚本和日志一起没，这一轮等于白跑。所以固定成这个流程：
+**modem 会把 recovery 带崩重启**，而 `/tmp` 是 tmpfs——崩一次，脚本和日志一起没。
 
-1. **先进 recovery**（`device_reboot`，target=recovery）。解密只能在 recovery 自己的解密页里做——进之前用户什么也做不了，所以不能提前问。
-2. **进去之后、执行任何操作之前，立即推选项**（用 `question` 工具，会推到手机，可直接在手机上选）。理由很实际：**用户不会自己知道手机什么时候进了 recovery**。agent 默默进去、默默等、或者默默改道用 `/tmp`，用户都无从判断，结果就是两边错位——agent 以为用户不想配合，用户以为 agent 还在准备。
-
-   - 「我现在解密并挂载 `/data`，确认后你再开始」
-   - 「直接用 `/tmp`，接受崩溃丢日志」
-   - 「暂停」
-
-3. **用户确认之后才开始跑**：确认前不跑 dial、不写 `/tmp`、不改道。执行前再查一次 `/data` 是否已挂载且可写：读 `/proc/mounts`，再试写一个 `/data/local/tmp/.probe`。仍未挂就停下来重新推选项，**不要自己尝试解密**——这台机器开了手机分身，解密有两个凭据，只有用户知道该输哪个。
-   纯告知（任务跑完、结果出来）才用 `notify_phone`；需要用户**做选择**时一律用 `question`，否则用户只能自己回来看。
-4. 把脚本与日志目录 `files_push` 到 `/data/local/tmp/skyward-debug/`（该路径在 MCP 的 `path_whitelist` 内）。
+1. **先进 recovery**（`device_reboot`，target=recovery）。解密只能在 recovery 自己的解密页里做。
+2. **进去之后、执行任何操作之前，立即推选项**（`question` 工具，会推到手机）。
+   选项：已解密开始 / 用 `/tmp` / 暂停。**不要自己尝试解密**（手机分身有两个凭据）。
+3. **用户确认之后才开始跑**；执行前再查一次 `/data` 是否已挂载且可写（读 `/proc/mounts`，
+   试写 `/data/local/tmp/.probe`）。纯告知用 `notify_phone`；需要用户**做选择**一律用 `question`。
+4. 脚本与日志目录 `files_push` 到 `/data/local/tmp/skyward-debug/`（在 MCP `path_whitelist` 内）。
 5. 日志写 `/data/local/tmp/skyward-debug/logs/<时间戳>/`。
-6. **崩溃重启之后**：重新进 recovery → 重新解密挂载 → 直接读那个目录。崩溃前的日志（包括最后几行）都还在，不用重刷镜像、不用重跑整轮。
+6. **崩溃重启之后**：重新进 recovery → 重新解密挂载 → 直接读那个目录。崩溃前的日志都还在。
 
-收益很直接：崩溃的代价从"重刷 + 重跑一整轮"降到"重新解密一次"。
+### 其它
 
-- **`--dial` 是单次的**：同一次 recovery 里第二次会以 `request 6` EINVAL 失败。测量必须抓"重启后第一次 dial"。
-- **`--dial` 退出即拆链路**：ping 只能在 dial 运行窗口内做，用 `shell_bg_start` 而不是 `shell_run`（后者 220 秒硬上限）。
-- **刷机现在走 MCP**（已修复）：先进系统态/recovery 态做 `fastboot_backup_partition`（两个槽都要）→ `device_reboot`(bootloader) → `fastboot_flash` 带确认令牌。**顺序关键：备份必须在进 bootloader 之前。** 之前 `fastboot_flash` 因 `backup_done=False` 硬编码而对 boot/system/recovery 永远返回 `BACKUP_REQUIRED`，已修。
+- **`--dial` 是单次的**：同一次 recovery 里第二次会以 `request 6` EINVAL 失败。
+- **`--dial` 退出即拆链路**：ping 只能在 dial 运行窗口内做，用 `shell_bg_start`
+  （`shell_run` 有 220 秒硬上限）。
+- **刷机走 MCP**：先进系统态/recovery 态做 `fastboot_backup_partition`（两个槽都要）→
+  `device_reboot`(bootloader) → `fastboot_flash` 带确认令牌。**顺序关键：备份必须在进 bootloader 之前。**
 - **`device_reboot` 会阻塞到开机完成**（约 90 秒）；任何"等掉线"的前置窗口要设 >420s。
-- **Android 态 debugfs 未挂载**（`/sys/kernel/debug/ipa` 不存在），IPA 表只在 recovery 态可读，且 `cat` 返回 0 字节、**内容进 dmesg**——必须"记行数 → 触发 dump → 取增量"，**绝不用 `dmesg -c`**。
-- **`ip4_flt` 软件视图不完整**，diff 必须用 `ip4_flt_hw`；软件 `tbl_idx`(11–14) 与过滤规则里的 `rt_tbl_idx`(2–6) 不是同一索引空间。
+- **Android 态 debugfs 未挂载**（`/sys/kernel/debug/ipa` 不存在），IPA 表只在 recovery 态可读，
+  且 `cat` 返回 0 字节、**内容进 dmesg**——必须"记行数 → 触发 dump → 取增量"，**绝不用 `dmesg -c`**。
+- **`ip4_flt` 软件视图不完整**，diff 必须用 `ip4_flt_hw`；软件 `tbl_idx`(11–14) 与过滤规则里的
+  `rt_tbl_idx`(2–6) 不是同一索引空间。**禁读 `ip4_rt` / `ip4_rt_hw` / `ip6_rt_hw`**（读一次内核崩机）。
 - **一条规则跨多行**：`rule_idx` 与 `rt_tbl_idx` 未必同行，解析别按单行。
-- **手机分身的三个副作用**：① 开分身会关掉 USB 调试（adb 里彻底看不到设备，不是 `unauthorized`；用 `Get-PnpDevice` 看 VID 判别）② 解密出现两个凭据 ③ 未解密时 `/data/local/tmp` 不可写 → 工具链放 `/tmp`（tmpfs，重启就没）。
-- **MCP 掉线的表现**是调用只回客户端层的 `Not connected`（包源码里搜不到这个字符串，可据此判断是进程死了），且 MCP 只对新会话生效。
+- **手机分身的三个副作用**：① 开分身会关掉 USB 调试（`Get-PnpDevice` 看 VID 判别）
+  ② 解密出现两个凭据 ③ 未解密时 `/data/local/tmp` 不可写 → 工具链放 `/tmp`（重启就没）。
+- **MCP 掉线的表现**是调用只回客户端层的 `Not connected`，且 MCP 只对新会话生效。
+- **门禁**：`skyward-programs` 两个测试各约 390 s，整套 `cargo test` 会超时——要
+  `cargo test --locked --workspace --exclude skyward-programs` 再单独跑它；`sntp` 的等待超时测试
+  在并行负载下偶发失败（单跑能过）。UI crate 是 android-only，用 `cargo ndk … clippy --all-targets` 验证。
 
 ---
 
-## 七、下一步（按优先级）
+## 六、下一步（按优先级）
 
-1. **先解开 recovery 里注册不上的阻塞**（第三节末）。这是当前最靠前的一堵墙：没有连通的通话，IPA 那条线无从测起，两个回读修正也验证不了。建议先查候选 **A**——为什么 recovery 里 slot 1 一直 `initializing` 而 Android 里是 `LOADED`。
-2. **验证 PR #10 的两个回读修正**：一旦 dial 能连上，看 `data-port:` 与 `format:` 是否与修正前的原文不同。
-3. **P1 下行**：等上面两步通了，沿 `msg` 表全零这条线查驱动与 modem 固件为何零交互。
-4. **P3 充电**：电池仍不进电；先修"recovery 里电流读数不可信"这个判据问题，再做原装充电器对照。
-5. **自动选卡 / P4 双卡**：`sim()` 回退已在真机生效（日志 `the card is changed`），但它只挑"就绪"的卡，**而 ready ≠ 能注册**——这一轮就换到了一张 `radio=none` 的卡上。完整双卡仍未做。
-6. 仍挂着的旧项：Magisk/SukiSU 完整 round-trip（移除+还原）、在线更新 Magisk 本体、fork release 通道停在 `bedecf2`、`PUT_RT_TBL` 的 `tbl_ref` 每次 dial +2 泄漏（无害）。
+1. **选卡**（§3.2 第 1 项）：先把「选卡等待 / 回退 / 切回」写进 kmsg，再跑一轮分辨假设 (a) 与 (b)。
+2. **未上机的三项**：PIN 输入流程、经蜂窝发检查更新请求、切卡选择器交互。
+3. **modem 178 s 断言**：要么让 modem 不触发 Smart Transmit 校验，要么接受"呼叫断一下 + 自动重拨"。
+4. **P3 充电**：先修"recovery 里电流读数不可信"这个判据问题，再做原装充电器对照。
+5. **其它机型**：给 `devices/*.toml` 补 `[modem]`（目前只有 `xuanyuan.toml`）。
+6. 仍挂着的旧项：Magisk/SukiSU 完整 round-trip（移除+还原）、在线更新 Magisk 本体、
+   fork release 通道停在 `bedecf2`、`PUT_RT_TBL` 的 `tbl_ref` 每次 dial +2 泄漏（无害）。
 
 ---
 
-## 八、本机待你处理的两件小事
+## 七、历史：2026-12-22 收工时（以下蜂窝结论已作废）
 
-1. **本地还留着 6 个已合并的分支**（`feat/ipa-flt-probe`、`feat/port-info-probe`、`feat/qmi-path-diagnostics`、`fix/sim-ready-fallback`、`fix/wda-readbacks` 等）。内容都已在新历史里，要清可以清。
-2. **远端也还留着 5 个旧分支**（`fix/*` 4 个 + `docs/ksu-lkm-findings`），已被重写过、内容干净，留着只是分支多。
-3. 镜像与备份已经收敛成**三状态**：`skyward-xuanyuan-OS4.0.5.0.XOACNXM.img`（当前测试版，每次覆盖）、`backup/recovery_a_preflash.img`（刷机前，两槽相同时只存一份 + `recovery_preflash.SAME_SLOTS.txt` 标记）、仓库里的 `stock/recovery.img`（原厂）。**刷机备份不要另起带时间戳的文件名**，否则很快堆出一堆 100 MB 的冗余。
+> 保留只为来龙去脉。**全部已被 2026-12-26 的结论取代**，读 [cellular-conclusion.md](cellular-conclusion.md)。
+
+- ~~「下行卡在 modem 那一侧没把下行送进 IPA」~~ —— 实际是上行从未建 pipe（egress 走旧 ioctl）+ 下行
+  格式/rmnet 标志两处不对，见 §3.1 第 1–3 项。
+- ~~「recovery 里 modem 注册不上（`radio=none`），两个互斥候选 A/B 未定」~~ —— 已解：`force_online`
+  要真正做模式循环（§3.1 第 4 项）；冷启动也能注册。
+- ~~「modem 首次启动 `request_firmware failed -2` 靠 remoteproc-retry」~~ —— 已由 `stage_firmware()` 解决。
+- ~~「`sim()` 只等绑定卡、不回退」/「双卡适配 P4 未做」~~ —— 回退已生效；双卡页面、使用的卡、PIN
+  都已做（选卡仍不生效，见 §3.2）。
+- **仍然成立**：`--port-probe` 的 7 种 `OpenDataPort` 请求形状都回 `QMI_ERR_48`，
+  `GetDataFormat` 不能当「端口是否存在」的探针。只是已不是阻塞项。
+- ~~「`WDA SetDataFormat` / `DPM OpenDataPort` 的参数是抓手」~~ —— 不是根因。
+- 2026-12-22 时 `main` = `d1b581f`；此后蜂窝相关提交见 `cellular-conclusion.md` §8。
