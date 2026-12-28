@@ -43,3 +43,31 @@ QSAP=0
 # the modem's own consumer, so a rule pointing there sends the downlink back to
 # the modem instead of to the apps.
 RTDST=
+
+# How often the whole kernel buffer is written over dmesg-live.txt, in seconds.
+# The copy is the whole buffer each time and not only the lines that arrived
+# since the last one: a ring that has turned over keeps its line count, so a
+# copier that counts lines skips the new ones without saying so, and the two
+# lines this run is judged by are milliseconds apart. One whole copy is about
+# 160 KB on this phone, so the live file is rewritten in place and never grows.
+DMESG_SNAP_SECS=5
+
+# How often a whole copy is appended to dmesg-tape.txt, in seconds; 0 = no
+# tape. This is the one file here that grows, and it is what still holds a line
+# after the ring has turned it over: about 5 MB over a fifteen-minute run.
+DMESG_TAPE_SECS=30
+
+# Two settings the script does not read from this file: they are the program's
+# own environment, and the script exports them itself from the values above.
+#
+#   SKYWARD_CELLULAR_HOLD_SECS  how long the dial keeps the call up after it
+#                               has connected (default 120). It sets how long
+#                               the window after `connected:` is, so it moves
+#                               every per-ep count taken after the traffic: a
+#                               longer hold is a longer time for the modem's
+#                               rules to arrive and be dumped again.
+#   SKYWARD_IPA_FLT_EP          the IPA client whose pipe the filter rules are
+#                               installed on, set from FLTEP above. Naming one
+#                               changes the endpoint the dial counts per-ep
+#                               against, so its per-ep numbers are not
+#                               comparable with a run that left it to the lookup.
