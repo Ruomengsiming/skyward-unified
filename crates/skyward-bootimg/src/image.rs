@@ -267,3 +267,27 @@ mod vendor_tests {
         }
     }
 }
+
+/// The `Linux version …` banner a kernel image carries, which is the
+/// release string `uname -r` reports. Found in `boot` (GKI puts the kernel
+/// there); an `init_boot` with an empty kernel section has none.
+pub fn linux_version(image: &Path) -> Result<String> {
+    let bytes = fs::read(image).with_context(|| format!("read {}", image.display()))?;
+    // Prefer the parsed kernel section when the header says there is one.
+    if let Ok(img) = BootImage::parse(&bytes)
+        && !img.kernel.is_empty()
+        && let Some(v) = banner_in(&img.kernel)
+    {
+        return Ok(v);
+    }
+    banner_in(&bytes).with_context(|| format!("{} holds no Linux version banner", image.display()))
+}
+
+fn banner_in(hay: &[u8]) -> Option<String> {
+    const NEEDLE: &[u8] = b"Linux version ";
+    let at = hay.windows(NEEDLE.len()).position(|w| w == NEEDLE)?;
+    let rest = &hay[at..];
+    let end = rest.iter().position(|&b| b == 0 || b == b'\n').unwrap_or(rest.len().min(160));
+    let s = String::from_utf8_lossy(&rest[..end]).trim().to_string();
+    (!s.is_empty()).then_some(s)
+}

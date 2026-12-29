@@ -25,12 +25,25 @@ pub const STOCK: &str = "stock_init_boot.img";
 #[cfg(target_os = "android")]
 pub const VERSION: &str = "version";
 
-/// The kernel the phone this build is made for runs, and the only one the
-/// patched init boot is for. The boot image is the phone's own stock one,
-/// and the kernel it was patched against is named here as well, so the
-/// check is exact and fails closed: a phone on any other kernel must not
-/// take an init boot that is not its own.
+/// Fallback kernel string when the packer did not embed `kernel.txt`
+/// (older images). Prefer [`expected_kernel`], which reads the file the
+/// packer wrote beside the prebaked images.
 pub const EXPECTED_KERNEL: &str = "6.6.118-android15-8-gf72a02f47f4b-abogki551678766-4k";
+
+/// Where the packer records which kernel the prebaked images were for.
+pub const KERNEL_FILE: &str = "kernel.txt";
+
+/// The kernel the prebaked images were built for: the packer's `kernel.txt`
+/// when it carried one, else [`EXPECTED_KERNEL`]. Fail-closed: a phone on
+/// any other kernel must not take an init boot that is not its own.
+pub fn expected_kernel() -> String {
+    let at = Path::new(TOOLS).join(KERNEL_FILE);
+    fs::read_to_string(&at)
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| EXPECTED_KERNEL.to_string())
+}
 
 /// The init boot the system starts from, as the links the phone gives its
 /// partitions name it. On a GKI phone the ramdisk SukiSU patches sits in
@@ -105,7 +118,7 @@ pub fn state(slot: &str) -> Result<State> {
     Ok(State {
         patched,
         stock,
-        expected_kernel: EXPECTED_KERNEL.to_string(),
+        expected_kernel: expected_kernel(),
         kernel,
         installed,
     })
@@ -134,10 +147,11 @@ pub fn install(slot: &str) -> Result<String> {
         "the recovery carries no SukiSU image at {}",
         patched.display()
     );
+    let want = expected_kernel();
     let kernel = skyward_info::kernel_release().context("read the phone's kernel release")?;
     ensure!(
-        kernel == EXPECTED_KERNEL,
-        "kernel mismatch: this SukiSU image is built for {EXPECTED_KERNEL}, but the phone runs {kernel}; refusing to flash it"
+        kernel == want,
+        "kernel mismatch: this SukiSU image is built for {want}, but the phone runs {kernel}; refusing to flash it"
     );
     let boot = init_boot(slot);
     ensure!(boot.exists(), "{} is not there to flash", boot.display());

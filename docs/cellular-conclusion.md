@@ -174,3 +174,33 @@ round-trip min/avg/max = 33/73/106 ms
 - 门禁见 §5；UI 走 `cargo ndk … clippy --all-targets`。
 - 复现：设备侧 `modem-cycle.sh` → `dial-pmstats.sh`；`run.conf` 里 `SUB=2`、`MAXTRY=3`。
   冷启动与热启动均可。
+
+## 9. 网络路由与开关策略（与 Android 对齐）
+
+recovery 里 **WiFi 优先、蜂窝兜底**；「移动数据」开关只管蜂窝 PDN，不管射频与信号显示。
+
+| 条件 | 行为 |
+| --- | --- |
+| WiFi 已连接 | **优先走 WiFi**（默认路由 metric **0**） |
+| WiFi 关闭 / 不可达，且移动数据开关 **开** | 走蜂窝（默认路由 metric **30000**） |
+| 移动数据开关 | **只**控制蜂窝 PDN/数据电路：开 = 可承载流量；关 = 拆掉蜂窝数据路径，**不**关射频 |
+| 射频 / modem | **始终**注册并测量信号（与开关无关）；状态栏在有测量时 **始终显示信号格** |
+| WiFi 与蜂窝同时在线 | 内核按 metric 取小者 → **WiFi 胜出**；WiFi 断开后若 PDN 仍在，自动落到蜂窝 |
+
+实现落点：
+
+- 蜂窝默认路由 metric：`crates/skyward/src/cellular.rs` 的 `const METRIC: u32 = 30000`（`rmnet::add_default_route`）。
+- WLAN 默认路由：`crates/skyward-net/src/iface.rs` 的 `configure()` 经 `SIOCADDRT` 写入；`struct rtentry.metric` 是 **metric+1**，代码里 `metric: 1` 即内核 metric **0**。
+- 开关 = PDN：`cellular::data(true/false)` → 会话 `Command::Data`；`false` 只拆呼叫与 `rmnet_skyward`，`ensure_radio()` / `hold_session` 在 `!dialing` 循环里继续 `network_read`。
+- 状态栏：`Cellular::cell_mark()` —— 信号格跟 **测量**（`bars`/`dbm`），上下箭头与速率跟 **开关**（`data: c.enabled`）；`slot_views` 在 `active=None`（无呼叫）时也把 serving 写到在位卡上。
+- 「有网络」谓词仍是 `App::online()` = WLAN 已连 **或** 蜂窝已连（页面联网门控用它，不是路由 metric）。
+
+验证口径（勿用 plain ping 判断走哪条路）：
+
+```text
+ip route show                 # wlan0 default metric 0 / rmnet_skyward default metric 30000
+ping -I wlan0 223.5.5.5       # WiFi 在时应通
+ping -I rmnet_skyward 223.5.5.5  # 只有开关开且 PDN 在时应通
+```
+
+`docs/STATUS.md` 早已写明：`wlan0` 的 metric 0 永远压过蜂窝的 30000，**plain ping 通过说明不了任何事**。

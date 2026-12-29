@@ -126,6 +126,10 @@ pub struct KeyMint<'a> {
 }
 
 impl<'a> KeyMint<'a> {
+    pub fn from_device(device: Handle<'a>) -> KeyMint<'a> {
+        KeyMint { device }
+    }
+
     /// Reach the running key service, or say that none is.
     pub fn open(binder: &'a Binder) -> Result<KeyMint<'a>> {
         let device = service::find(binder, SERVICE)?

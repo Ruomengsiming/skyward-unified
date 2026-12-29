@@ -77,6 +77,10 @@ enum Cmd {
         /// system/bin/magisk-alpha/.
         #[arg(long)]
         magisk_alpha_dir: Option<PathBuf>,
+        /// Magisk runtime extras (busybox, magiskpolicy, …), added under
+        /// system/bin/magisk-runtime/. Defaults to [tools].magisk_runtime.
+        #[arg(long)]
+        magisk_runtime_dir: Option<PathBuf>,
         /// A folder of the SukiSU images the recovery installs with: the
         /// already-patched init boot and the stock one to put back, added
         /// under system/bin/sukisu/.
@@ -139,7 +143,20 @@ fn main() -> Result<()> {
             img.kernel = BootImage::read(&kernel)?.kernel;
             write(&out, &img, &img.to_bytes()?)
         }
-        Cmd::Recovery { stock, binary, system_init, config, font, mono, mono_license, magisk_dir, magisk_alpha_dir, sukisu_dir, out } => {
+        Cmd::Recovery {
+            stock,
+            binary,
+            system_init,
+            config,
+            font,
+            mono,
+            mono_license,
+            magisk_dir,
+            magisk_alpha_dir,
+            magisk_runtime_dir,
+            sukisu_dir,
+            out,
+        } => {
             let size = partition_size(&stock)?;
             let mut img = BootImage::read(&stock)?;
             let mut rd = Ramdisk::decode(&img.ramdisk)?;
@@ -149,7 +166,25 @@ fn main() -> Result<()> {
                 anyhow::bail!("{} holds {}, which is not a stock recovery", stock.display(), e.name);
             }
             let read = |p: &PathBuf| std::fs::read(p).with_context(|| format!("read {}", p.display()));
-            skyward_config::DeviceConfig::load(&config)?;
+            let cfg = skyward_config::DeviceConfig::load(&config)?;
+            // Shared folders under tools/, overridable per device in
+            // [tools]; CLI flags still win when given.
+            let tools = cfg.tools.clone().unwrap_or_default();
+            let magisk_dir = magisk_dir.or_else(|| tools.magisk.as_ref().and_then(|t| t.dir("tools/magisk")));
+            let magisk_alpha_dir =
+                magisk_alpha_dir.or_else(|| tools.magisk_alpha.as_ref().and_then(|t| t.dir("tools/magisk-alpha")));
+            let magisk_runtime_dir =
+                magisk_runtime_dir.or_else(|| tools.magisk_runtime.as_ref().and_then(|t| t.dir("tools/magisk-runtime")));
+            // SukiSU is pack-time: only when the toml has [sukisu], and
+            // only when the prebaked cache matches the kernel of the stock
+            // image named there (or the CLI still passes --sukisu-dir).
+            let sukisu_dir = match sukisu_dir {
+                Some(dir) => Some(dir),
+                None => match &cfg.sukisu {
+                    Some(s) => prepare_sukisu(s)?,
+                    None => None,
+                },
+            };
             rd.replace(paths::RECOVERY, read(&binary)?)?;
             // Install scripts look for the commands a stock recovery lacks
             // among its programs, and its unzip there too, a link to ziptool
@@ -198,6 +233,25 @@ fn main() -> Result<()> {
                     rd.add(&format!("{prefix}/{name}"), mode, std::fs::read(entry.path())?)?;
                 }
             }
+            // Magisk runtime extras, same way as the patch tools.
+            if let Some(dir) = magisk_runtime_dir.as_deref() {
+                if let Ok(files) = std::fs::read_dir(dir) {
+                    let mut files: Vec<_> = files.collect::<Result<Vec<_>, _>>()?;
+                    files.sort_by_key(|e| e.file_name());
+                    for entry in files {
+                        if !entry.file_type()?.is_file() {
+                            continue;
+                        }
+                        let name = entry.file_name().to_string_lossy().to_string();
+                        let mode = if matches!(name.as_str(), "magiskboot" | "magiskinit" | "magisk" | "magisk32" | "init-ld" | "boot_patch.sh" | "util_functions.sh" | "bootctl" | "busybox" | "magiskpolicy") {
+                            0o755
+                        } else {
+                            0o644
+                        };
+                        rd.add(&format!("{}/{}", "system/bin/magisk-runtime", name), mode, std::fs::read(entry.path())?)?;
+                    }
+                }
+            }
             // SukiSU's images, so the recovery can install it in one step
             // and take it out again: the patched init boot, and the stock
             // one it was built from, both under system/bin/sukisu/.
@@ -213,6 +267,12 @@ fn main() -> Result<()> {
                         }
                         let name = entry.file_name().to_string_lossy().to_string();
                         rd.add(&format!("{}/{name}", paths::SUKISU), 0o644, std::fs::read(entry.path())?)?;
+                    }
+                    // The kernel string the images were baked for: the
+                    // recovery refuses to install on any other kernel.
+                    let marked = Path::new(dir).join("kernel.txt");
+                    if marked.is_file() {
+                        rd.add(&format!("{}/kernel.txt", paths::SUKISU), 0o644, std::fs::read(&marked)?)?;
                     }
                 }
             }
@@ -334,7 +394,55 @@ fn without(props: &[u8], names: &[&str]) -> Vec<u8> {
     out
 }
 
-/// Write `bytes`, the image `img` makes, to `out`.
+/// Pack-time SukiSU: read the stock image the toml names, take the kernel
+/// version it is for, and return the folder to embed — only when a cache
+/// of prebaked images matches that kernel. No cache (or a mismatch) leaves
+/// SukiSU out of the image rather than embedding the wrong init_boot.
+fn prepare_sukisu(s: &skyward_config::Sukisu) -> Result<Option<PathBuf>> {
+    let kernel_src = s.kernel_image.clone().unwrap_or_else(|| s.init_boot.clone());
+    // No stock image on the build host yet: leave SukiSU out with a note
+    // rather than failing the whole pack.
+    if !kernel_src.is_file() {
+        eprintln!(
+            "sukisu: {} is not on the build host; this image carries no SukiSU",
+            kernel_src.display()
+        );
+        return Ok(None);
+    }
+    let kernel = skyward_bootimg::linux_version(&kernel_src)
+        .with_context(|| format!("read the kernel version from {}", kernel_src.display()))?;
+    let cache = s.cache.clone().unwrap_or_else(|| {
+        let name = s
+            .init_boot
+            .file_stem()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "device".into());
+        PathBuf::from("target/sukisu").join(name)
+    });
+    let marked = cache.join("kernel.txt");
+    if !cache.join("sukisu_patched_boot.img").is_file() || !cache.join("stock_init_boot.img").is_file() {
+        eprintln!(
+            "sukisu: {} has no prebaked images yet (kernel: {kernel}); this image carries no SukiSU",
+            cache.display()
+        );
+        return Ok(None);
+    }
+    let have = std::fs::read_to_string(&marked).with_context(|| format!("read {}", marked.display()))?;
+    if have.trim() != kernel.trim() {
+        anyhow::bail!(
+            "SukiSU cache at {} was baked for kernel {}, but {} holds {kernel}; refusing to embed",
+            cache.display(),
+            have.trim(),
+            kernel_src.display()
+        );
+    }
+    // Record the version the page shows, if the toml named one.
+    if let Some(nova) = &s.nova {
+        let _ = std::fs::write(cache.join("version"), format!("{nova}\n"));
+    }
+    Ok(Some(cache))
+}
+
 fn write(out: &Path, img: &BootImage, bytes: &[u8]) -> Result<()> {
     std::fs::write(out, bytes).with_context(|| format!("write {}", out.display()))?;
     println!(

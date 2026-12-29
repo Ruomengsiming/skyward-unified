@@ -5,7 +5,14 @@ use anyhow::{Context, Result};
 use std::path::{Path, PathBuf};
 
 /// Where the phone's own partitions keep the table.
-pub const FILES: [&str; 2] = ["/vendor/etc/fstab.qcom", "/odm/etc/fstab.qcom"];
+/// Some phones (MIX 4 among them) ship `fstab.default` instead of
+/// `fstab.qcom`; every name the stock images use is listed here.
+pub const FILES: [&str; 4] = [
+    "/vendor/etc/fstab.qcom",
+    "/odm/etc/fstab.qcom",
+    "/vendor/etc/fstab.default",
+    "/odm/etc/fstab.default",
+];
 
 /// One filesystem the phone knows about.
 #[derive(Debug, Clone, PartialEq, Eq)]

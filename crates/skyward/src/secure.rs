@@ -33,7 +33,10 @@ const PHONE_DESCRIPTION: &str = "phone.xml";
 
 /// The name init knows the service directory by, and the program it runs.
 const DIRECTORY_SERVICE: &str = "servicemanager";
-const DIRECTORY_PROGRAM: &str = "/system/bin/servicemanager";
+/// The installed system's own directory, not the recovery's copy under
+/// `/system/bin` — the two are built against different libraries and only
+/// the installed one links against the installed `libvintf`/`libbinder`.
+const DIRECTORY_PROGRAM: &str = "/mnt/system/system/bin/servicemanager";
 
 /// Where init says which process each of its services runs as, one
 /// property per service, the service's name following this.
@@ -70,6 +73,31 @@ const HARDWARE_DIRECTORY: &str = "android.hidl.manager@1.2::IServiceManager/defa
 /// recovery there is nothing else to set it.
 const DIRECTORY_OFF: &str = "hwservicemanager.disabled";
 
+/// The property the hardware directory sets once it takes calls.
+const HARDWARE_DIRECTORY_READY: &str = "hwservicemanager.ready";
+
+/// The program that is the hardware directory, as the installed system has it.
+const HARDWARE_DIRECTORY_PROGRAM: &str = "/mnt/system/system/bin/hwservicemanager";
+
+/// The folders the two directories load their libraries from: the installed
+/// system's bootstrap first, then the rest of it, then system_ext where the
+/// hardware directory often lives.
+const DIRECTORY_LIBRARIES: [&str; 3] = [
+    "/mnt/system/system/lib64/bootstrap",
+    "/mnt/system/system/lib64",
+    "/mnt/system_ext/lib64",
+];
+
+/// How long a directory may take to answer once started.
+const DIRECTORY_WAIT: Duration = Duration::from_secs(10);
+
+/// A stub for the one libvintf symbol this phone's `servicemanager` wants and
+/// the installed `libvintf` does not export: `GetDeviceHalManifest(bool)`.
+/// The no-arg overload is the same query; the stub forwards to it. Written
+/// beside the recovery's libraries and preloaded under `servicemanager` only.
+const VINTF_STUB: &[u8] = include_bytes!("../../../resources/libskyward_vintf_stub.so");
+const VINTF_STUB_PATH: &str = "/system/lib64/libskyward_vintf_stub.so";
+
 /// Where a recovery is given the descriptions of the services the running
 /// system carries. A recovery has no framework of its own, so this is read
 /// as the framework's description of what it offers.
@@ -83,6 +111,109 @@ const RECOVERY_MANIFEST: &str = "/system/etc/vintf/manifest.xml";
 /// the driver under a name that a recovery, which has the driver's own
 /// filesystem, does not have.
 ///
+/// Start the two service directories if they are not taking calls yet, and
+/// wait until the AIDL one answers. Every lookup and every registration goes
+/// through them; without them `is_declared` answers "the other side is gone"
+/// and nothing after it — qseecomd, keymaster, the WLAN's supplicant — is
+/// ever started.
+pub fn ensure_directories() -> Result<()> {
+    use crate::services;
+    use skyward_config::Service;
+    use skyward_programs::secure::Started;
+
+    // Whether the AIDL directory is taking calls at all. A call that comes
+    // back — even with a transaction error (this build's `isDeclared` does
+    // not answer the way the recovery's numbering expects) — means a process
+    // holds handle 0; only "the other side is gone" means nothing does.
+    let answers = || -> Result<bool> {
+        let binder = skyward_binder::driver::Binder::open()?;
+        match skyward_binder::service::declared(&binder, "android.os.IServiceManager") {
+            Ok(_) => Ok(true),
+            Err(e) => {
+                let said = format!("{e:#}");
+                if said.contains("other side is gone") {
+                    Ok(false)
+                } else {
+                    // A live directory that turns this particular ask away
+                    // still counts as taking calls.
+                    Ok(true)
+                }
+            }
+        }
+    };
+
+    let spawn = |path: &str, ready: Option<&str>, preload: Option<&str>| -> Result<()> {
+        if services::running(path).is_some() {
+            return Ok(());
+        }
+        let mut environment = Vec::new();
+        if let Some(lib) = preload {
+            environment.push(("LD_PRELOAD".to_string(), lib.to_string()));
+        }
+        let program = Service {
+            path: path.to_string(),
+            args: Vec::new(),
+            libraries: DIRECTORY_LIBRARIES.iter().map(|s| s.to_string()).collect(),
+            oneshot: false,
+            ready_property: ready.map(|s| s.to_string()),
+            ready_service: None,
+            registers: Vec::new(),
+            ready_hardware_service: None,
+            when: None,
+            user: Some("system".into()),
+            groups: vec!["system".into(), "readproc".into()],
+            capabilities: Vec::new(),
+            environment: Vec::new(),
+        };
+        let mut started = Started::from(program);
+        started.environment = environment;
+        services::start(&[started], None)
+    };
+
+    // The stub has to be on disk before `servicemanager` starts: the linker
+    // resolves LD_PRELOAD at exec, and a missing file is a link error.
+    if !Path::new(VINTF_STUB_PATH).exists() {
+        fs::write(VINTF_STUB_PATH, VINTF_STUB).with_context(|| format!("write {VINTF_STUB_PATH}"))?;
+        fs::set_permissions(VINTF_STUB_PATH, std::os::unix::fs::PermissionsExt::from_mode(0o644))
+            .with_context(|| format!("open {VINTF_STUB_PATH} to every user"))?;
+    }
+
+    // The AIDL directory on this phone's installed build does not link
+    // against the recovery's libraries (missing BpBinder::handle and friends).
+    // HIDL services — keymaster@4.1, gatekeeper, the WLAN's supplicant —
+    // register with the hardware directory instead, which is what decrypt and
+    // Wi-Fi need. A failed AIDL directory is logged and passed over so the
+    // rest of the bring-up still runs.
+    if !answers()? {
+        match spawn(DIRECTORY_PROGRAM, None, Some(VINTF_STUB_PATH)) {
+            Ok(()) => {
+                let until = Instant::now() + DIRECTORY_WAIT;
+                loop {
+                    if answers()? {
+                        skyward_sys::kmsg("the service directory is taking calls")?;
+                        break;
+                    }
+                    if Instant::now() >= until {
+                        skyward_sys::kmsg("the AIDL service directory did not start; HIDL services do not need it")?;
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+            }
+            Err(e) => skyward_sys::kmsg(&format!("the AIDL service directory did not start: {e:#}"))?,
+        }
+    }
+    // The hardware directory is required before any HIDL service registers —
+    // keymaster@4.1, gatekeeper, the WLAN's supplicant.
+    if services::running(HARDWARE_DIRECTORY_PROGRAM).is_none() {
+        spawn(HARDWARE_DIRECTORY_PROGRAM, Some(HARDWARE_DIRECTORY_READY), None)?;
+        skyward_sys::kmsg("the hardware service directory is started")?;
+    } else {
+        skyward_sys::kmsg("the hardware service directory is already running")?;
+    }
+    Ok(())
+}
+
 /// `wanted` names the hardware services that will be asked for.
 pub fn prepare_hardware_directory(wanted: &[String]) -> Result<()> {
     // A loader and the lowest libraries are built together and agree
@@ -166,7 +297,7 @@ pub fn libraries() -> Result<Option<PathBuf>> {
 /// Open the bundle of this name where it lies, and give where it is. A
 /// bundle the phone does not carry gives nothing; one already open is left
 /// as it is.
-fn bundle(name: &str) -> Result<Option<PathBuf>> {
+pub fn bundle(name: &str) -> Result<Option<PathBuf>> {
     let at = Path::new(BUNDLE_MOUNT).join(name);
     if skyward_block::mount::is_mount_point(&at)? {
         return Ok(Some(at));
@@ -233,16 +364,38 @@ pub fn publish_descriptions(wanted: &[String]) -> Result<()> {
     // these. One an earlier run of the recovery service had start again
     // knows them already, and is left with what has registered with it
     // since.
+    // A directory that is not taking calls cannot be asked; the descriptions
+    // are still written for when one is, and the restart is passed over —
+    // HIDL services register with the other directory and do not wait on this.
     let binder = skyward_binder::driver::Binder::open()?;
-    // The first it does not know described settles that it starts again.
     let mut unknown = false;
+    let mut asked = false;
     for name in wanted {
-        if !skyward_binder::service::declared(&binder, name).with_context(|| format!("ask the service directory whether it knows {name} described"))? {
-            unknown = true;
-            break;
+        match skyward_binder::service::declared(&binder, name) {
+            Ok(true) => asked = true,
+            Ok(false) => {
+                unknown = true;
+                asked = true;
+                break;
+            }
+            Err(e) => {
+                let said = format!("{e:#}");
+                if said.contains("other side is gone") {
+                    skyward_sys::kmsg("the AIDL service directory is not taking calls; descriptions are written for later")?;
+                } else {
+                    // A directory that answers with a transaction error is
+                    // up; this build's isDeclared numbering does not match
+                    // the recovery's, so the restart is passed over rather
+                    // than failing the bring-up over a lookup.
+                    skyward_sys::kmsg(&format!("the AIDL directory answered the description ask with: {said}"))?;
+                }
+                asked = false;
+                unknown = false;
+                break;
+            }
         }
     }
-    if unknown || rewritten > 0 {
+    if asked && (unknown || rewritten > 0) {
         // It comes back knowing nothing of what had registered with it,
         // and nothing registers again by itself, so init starts each of
         // those services again, as the installed system's init does

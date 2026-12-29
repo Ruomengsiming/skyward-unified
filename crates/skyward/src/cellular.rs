@@ -733,8 +733,7 @@ fn bring_up_hold_fd(modem: &Modem) -> Result<Services> {
 fn power_up_ipa() -> Result<String> {
     let folder = Path::new("/etc/firmware");
     std::fs::create_dir_all(folder).with_context(|| format!("make {}", folder.display()))?;
-    let mut placed = 0usize;
-    for name in [
+    let names = [
         "ipa_fws.mdt",
         "ipa_fws.elf",
         "ipa_fws.b00",
@@ -742,16 +741,66 @@ fn power_up_ipa() -> Result<String> {
         "ipa_fws.b02",
         "ipa_fws.b03",
         "ipa_fws.b04",
-    ] {
-        let from = Path::new("/vendor/firmware").join(name);
-        let to = folder.join(name);
-        match std::fs::read(&from)
-            .with_context(|| format!("read {}", from.display()))
-            .and_then(|held| std::fs::write(&to, held).with_context(|| format!("write {}", to.display())))
-        {
-            Ok(()) => placed += 1,
-            Err(e) => told(&format!("did not place {name}: {e:#}")),
+    ];
+    // Several phones keep the IPA's images in different places: on the vendor
+    // erofs at /vendor/firmware, on the modem partition under firmware_mnt,
+    // or under a mount the phone's init put over the vendor folder. Each name
+    // is taken from the first root that holds it, so one layout does not
+    // decide for every phone.
+    let roots = [
+        Path::new("/vendor/firmware"),
+        Path::new("/vendor/firmware_mnt/image"),
+        Path::new("/vendor/firmware_mnt"),
+    ];
+    let mut placed = 0usize;
+    let mut missing = Vec::new();
+    for name in names {
+        let mut wrote = false;
+        for root in roots {
+            let from = root.join(name);
+            let Ok(held) = std::fs::read(&from) else { continue };
+            let to = folder.join(name);
+            if let Err(e) = std::fs::write(&to, &held) {
+                told(&format!("did not place {name}: {e:#}"));
+                continue;
+            }
+            wrote = true;
+            placed += 1;
+            break;
         }
+        if !wrote {
+            missing.push(name);
+        }
+    }
+    // A phone whose init mounted the modem over /vendor/firmware hides the
+    // vendor erofs copy. That cover is taken away only when nothing above
+    // held the images and the folder is a mount of its own — a plain
+    // directory on the vendor partition is left alone, so a phone that
+    // already has the images there is unchanged.
+    if !missing.is_empty() && skyward_block::mount::is_mount_point(Path::new("/vendor/firmware")).unwrap_or(false) {
+        if let Err(e) = skyward_block::mount::umount(Path::new("/vendor/firmware")) {
+            told(&format!("vendor/firmware: the cover could not be taken away ({e:#})"));
+        } else {
+            told("vendor/firmware: the mount that covered the IPA's images was taken away");
+            for name in std::mem::take(&mut missing) {
+                let from = Path::new("/vendor/firmware").join(name);
+                let Ok(held) = std::fs::read(&from) else {
+                    missing.push(name);
+                    continue;
+                };
+                let to = folder.join(name);
+                match std::fs::write(&to, &held) {
+                    Ok(()) => placed += 1,
+                    Err(e) => {
+                        told(&format!("did not place {name}: {e:#}"));
+                        missing.push(name);
+                    }
+                }
+            }
+        }
+    }
+    for name in &missing {
+        told(&format!("did not place {name}: it is in none of the folders this phone keeps"));
     }
     match std::fs::write("/dev/ipa", "1") {
         Ok(()) => Ok(format!("placed {placed} of the IPA's firmware files and powered the IPA up")),
@@ -2991,7 +3040,9 @@ fn registration(services: &mut Services, modem: &Modem, budget: Duration) -> Res
         // reports is the very one that makes `online` skip the call that would
         // restart the search. So once the wait has gone on without a radio,
         // the mode is set again rather than only asked for.
-        if !forced && wait.looked == FORCE_ONLINE_AFTER {
+        // A modem with a radio and the packet domain attached is still
+        // finding its network — cycling the mode then only drops the attach.
+        if !forced && wait.looked == FORCE_ONLINE_AFTER && last.contains("radio=none") {
             forced = true;
             match force_online(services) {
                 Ok(said) => told(&format!("registration: {said}")),
@@ -3227,10 +3278,17 @@ fn gate(system: &[u8]) -> String {
     format!("registration={} packet={}", registration_name(state), attach_name(packet))
 }
 
-/// Whether the serving system says the modem is registered and its packet
-/// domain attached, which is the only state a data call may be started in.
+/// Whether the serving system is in a state a data call may be started in.
+///
+/// What a call needs is the **packet domain attached**. This modem keeps
+/// `registration=searching` for a while after PS is already up (seen on
+/// odin: `searching packet=attached` for ten looks), and cycling the mode
+/// then drops the attach — so only a denial stops the call, not a
+/// registration state that has not caught up yet.
 fn registered(system: &[u8]) -> bool {
-    system.first() == Some(&1) && system.get(2) == Some(&1)
+    let state = system.first().copied();
+    let packet = system.get(2).copied();
+    packet == Some(1) && !matches!(state, Some(0) | Some(3) | Some(4))
 }
 
 /// The serving system's fields on one line, as the modem gave them.
@@ -4451,6 +4509,9 @@ enum Command {
     Verify { slot: u8, pin: String },
     /// Dial the call again on this APN.
     Apn(String),
+    /// The data switch: `true` dials a call, `false` lets the call go and
+    /// keeps the modem up so the signal can still be measured.
+    Data(bool),
 }
 
 /// How mobile data stands now, as the pages read it once a second.
@@ -4539,10 +4600,48 @@ fn tell(line: String) {
 /// [`view`] reads, so the pages show it as it comes; nothing here makes a page
 /// wait.
 pub fn start(subscription: u8, chosen: bool, apn: Option<String>) -> Result<()> {
+    ensure_radio_then(subscription, chosen, apn, true)
+}
+
+/// Bring the modem up without dialling a data call, so the radio can measure
+/// the signal while the data switch stays off. Idempotent: a session already
+/// holding the modem is left as it is.
+pub fn ensure_radio() -> Result<()> {
+    if RUNNING.load(Ordering::Relaxed) {
+        return Ok(());
+    }
+    let subscription = SNAPSHOT
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .active_slot
+        .unwrap_or(1);
+    ensure_radio_then(subscription, false, None, false)
+}
+
+/// The data switch: `true` dials a call on the session that already holds the
+/// modem (or starts one), `false` lets the call go and keeps the radio up for
+/// the signal.
+pub fn data(on: bool) -> Result<()> {
+    let commands = COMMANDS.lock().unwrap_or_else(|e| e.into_inner());
+    match commands.as_ref() {
+        Some(tx) => tx.send(Command::Data(on)).map(|_| ()).map_err(|_| anyhow!("the session that held the modem is gone")),
+        None if on => {
+            drop(commands);
+            let subscription = SNAPSHOT.lock().unwrap_or_else(|e| e.into_inner()).active_slot.unwrap_or(1);
+            start(subscription, false, None)
+        }
+        None => Ok(()),
+    }
+}
+
+fn ensure_radio_then(subscription: u8, chosen: bool, apn: Option<String>, dial: bool) -> Result<()> {
     let modem = held_modem().context("the configuration describes no modem, so there is nothing to dial with")?;
     ensure!(SLOTS.contains(&subscription), "{subscription} is not a card's slot");
     let mut commands = COMMANDS.lock().unwrap_or_else(|e| e.into_inner());
     if commands.is_some() {
+        if dial {
+            let _ = commands.as_ref().map(|tx| tx.send(Command::Data(true)));
+        }
         return Ok(());
     }
     // A session that was told to stop and has not gone yet still holds the
@@ -4553,7 +4652,7 @@ pub fn start(subscription: u8, chosen: bool, apn: Option<String>) -> Result<()> 
     *commands = Some(tx);
     RUNNING.store(true, Ordering::Relaxed);
     let started = std::thread::Builder::new().name(String::from("cellular-session")).spawn(move || {
-        hold_session(modem, subscription, chosen, apn, rx);
+        hold_session(modem, subscription, chosen, apn, dial, rx);
         RUNNING.store(false, Ordering::Relaxed);
         *COMMANDS.lock().unwrap_or_else(|e| e.into_inner()) = None;
     });
@@ -4716,11 +4815,11 @@ fn wipe(text: &mut str) {
 /// the other card takes it, and moved back to it once it is ready where the
 /// call went on the other one — as often as [`CHOSEN_TRIES`] in a row while a
 /// call on it does not stay up for [`RECONNECT_FRESH`].
-fn hold_session(modem: Modem, subscription: u8, chosen: bool, apn: Option<String>, rx: Receiver<Command>) {
+fn hold_session(modem: Modem, subscription: u8, chosen: bool, apn: Option<String>, mut dialing: bool, rx: Receiver<Command>) {
     let mut view = View {
         available: true,
-        enabled: true,
-        state: String::from("starting"),
+        enabled: dialing,
+        state: String::from(if dialing { "starting" } else { "off" }),
         apn: apn.clone().unwrap_or_default(),
         ..View::default()
     };
@@ -4755,7 +4854,24 @@ fn hold_session(modem: Modem, subscription: u8, chosen: bool, apn: Option<String
     // the move: a move the card does not take goes back there, rather than
     // taking the call down with it.
     let mut moved_from: Option<u8> = None;
-    view.cards = card_views(&services, None, None);
+    view.cards = card_views(&services, Some(slot), Some(&network_read(&services)));
+    // The radio is only worth showing if the modem has registered: the
+    // serving system's bars and generation are what the status bar draws.
+    // A wait that runs out leaves the radio up with whatever was measured.
+    if !dialing {
+        // The network the modem registers on is bound to a subscription, the
+        // same way a call binds it: without the bind the modem searches for
+        // a network with nothing to measure against.
+        if let Err(e) = bind(&services, u32::from(slot)) {
+            told(&format!("radio: the subscription was not bound ({e:#})"));
+        }
+        // Signal does not wait for a data call's registration gate: the
+        // serving system is read on each look of the radio loop below, so the
+        // bars can stand while the modem is still searching.
+        told("radio: the modem is up for the signal; the data switch dials the call");
+        view.cards = card_views(&services, Some(slot), Some(&network_read(&services)));
+        publish(&view);
+    }
     // The APN the card names is read once the data path is bound to it, so
     // that the name the call is dialled on is the card's own and not what was
     // said of where it was found.
@@ -4769,7 +4885,43 @@ fn hold_session(modem: Modem, subscription: u8, chosen: bool, apn: Option<String
     // chose since one stayed up on it for [`RECONNECT_FRESH`]: a card that is
     // ready and will not hold a call is not one to keep moving to.
     let mut moved: u32 = 0;
+    // The radio stays up while the data switch is off: the modem keeps
+    // measuring the signal, and no call is placed until the pages ask for one.
     loop {
+        while !dialing {
+            // The radio keeps measuring the signal while the data switch is
+            // off: the serving network's bars are what the status bar draws.
+            view.cards = card_views(&services, Some(slot), Some(&network_read(&services)));
+            view.enabled = false;
+            view.connected = false;
+            view.interface = None;
+            view.address = None;
+            view.dns.clear();
+            view.active_slot = None;
+            view.state = String::from("off");
+            view.pin_needed = None;
+            publish(&view);
+            match rx.recv_timeout(SESSION_POLL) {
+                Ok(Command::Stop) | Err(RecvTimeoutError::Disconnected) => return ended(view),
+                Ok(Command::Data(true)) => {
+                    dialing = true;
+                    tried = 0;
+                }
+                Ok(Command::Data(false)) => {}
+                Ok(Command::Verify { slot: asked, pin }) => {
+                    let answer = verify(&services, asked, &pin);
+                    tell(match answer {
+                        Ok(said) => said,
+                        Err(e) => format!("{e:#}"),
+                    });
+                }
+                Ok(Command::Apn(next)) => {
+                    view.apn = next.clone();
+                    named = Some(next).filter(|name| !name.is_empty());
+                }
+                Err(RecvTimeoutError::Timeout) => {}
+            }
+        }
         view.state = String::from(if tried == 0 { "connecting" } else { "reconnecting" });
         view.enabled = true;
         view.pin_needed = None;
@@ -4850,6 +5002,10 @@ fn hold_session(modem: Modem, subscription: u8, chosen: bool, apn: Option<String
                     view.apn = next.clone();
                     break Again::Apn(next);
                 }
+                Ok(Command::Data(false)) => {
+                    break Again::Radio;
+                }
+                Ok(Command::Data(true)) => {}
                 Err(RecvTimeoutError::Timeout) => {}
             }
             // Whether the call is still there is looked at before the cards
@@ -4932,6 +5088,11 @@ fn hold_session(modem: Modem, subscription: u8, chosen: bool, apn: Option<String
                 slot = next;
                 tried = 0;
             }
+            // The data switch was turned off: the call is gone, and the radio
+            // stays up so the signal can still be measured.
+            Again::Radio => {
+                dialing = false;
+            }
         }
     }
 }
@@ -4960,6 +5121,8 @@ enum Again {
     /// The pages named another APN for it: the call goes, and the next is
     /// dialled on the new name at once.
     Apn(String),
+    /// The data switch was turned off: the call is gone and the radio stays.
+    Radio,
     /// The call went, and this is what the kernel said of it.
     Went(String),
     /// The card the user chose is ready, and the call is on the other one: it
@@ -5142,6 +5305,7 @@ fn wait_for(rx: &Receiver<Command>, wait: Duration) -> Waited {
                 // the reconnect's to wait through.
                 tell(String::from("the PIN was not sent: the modem is being brought up again"));
             }
+            Ok(Command::Data(_)) => {}
             Err(RecvTimeoutError::Timeout) => return named.map_or(Waited::Nothing, Waited::Apn),
         }
     }
@@ -5271,6 +5435,7 @@ fn await_card(services: &Services, subscription: u8, chosen: bool, view: &mut Vi
                 });
             }
             Ok(Command::Apn(named)) => view.apn = named,
+            Ok(Command::Data(_)) => {}
             Err(RecvTimeoutError::Timeout) => {}
         }
     }
@@ -5326,7 +5491,12 @@ fn slot_views(cards: &[Card], active: Option<u8>, serving: Option<&Serving>) -> 
                     retries: Some(u32::from(card.retries)),
                     ..CardView::default()
                 };
-                if active == Some(slot)
+                // The serving network's reading goes on the call's card, and
+                // on any present card while no call is up (the radio is only
+                // measuring the signal): a status bar that waited for a call
+                // would show nothing while the data switch is off.
+                let show = serving.is_some() && (active == Some(slot) || active.is_none());
+                if show
                     && let Some(serving) = serving
                 {
                     view.plmn = serving.plmn.clone();
@@ -5350,30 +5520,43 @@ struct Serving {
     technology: String,
 }
 
-/// Ask the modem's network service what it serves and how strongly: read once
-/// the data path is bound to a card, since the network the modem serves is the
-/// bound card's. A reading the modem does not answer leaves its field out
-/// rather than guessed at.
+/// Ask the modem what it serves and how strongly.
+///
+/// The level comes from **NAS GetSignalInfo (`0x004f`)** the way AERA's
+/// `SignalSample` reads it: one TLV per RAT, the modem filling whichever it
+/// measured. `0x0020` GET_SIG_INFO's first four bytes are not four dBm
+/// readings (they start with a RAT tag), which is why the status bar used to
+/// show nothing after registration.
+///
+/// Serving system (`0x0024`) still supplies the PLMN, and a technology from
+/// its radio list only where GetSignalInfo measured nothing — a registered
+/// cell with no level yet still names its generation.
 fn network_read(services: &Services) -> Serving {
     let mut serving = Serving::default();
     let Ok(nas) = services.endpoint(service::NAS) else { return serving };
     let mut c = services.client();
+
+    // Level and the RAT it was measured on: NR first, then LTE, then 3G, then
+    // 2G — the same chain AERA uses, including its NR RSRP at TLV 0x17.
+    if let Ok(reply) = sent(&mut c, nas, 0x004f, &[], REPLY)
+        && said(&reply) == qmi::Outcome::Done
+        && let Some((rat, dbm, bars)) = crate::signal::signal_of(qmi::body(&reply))
+    {
+        serving.dbm = Some(dbm);
+        serving.bars = Some(bars);
+        serving.technology = rat.to_string();
+    }
+
     if let Ok(reply) = sent(&mut c, nas, 0x0024, &[], REPLY)
         && said(&reply) == qmi::Outcome::Done
     {
         let body = qmi::body(&reply);
-        if let Some(system) = field(body, 0x01) {
+        if serving.technology.is_empty()
+            && let Some(system) = field(body, 0x01)
+        {
             serving.technology = radio_of(&system);
         }
         serving.plmn = field(body, 0x02).map(|plmn| plmn_of(&plmn)).filter(|plmn| !plmn.is_empty());
-    }
-    if let Ok(reply) = sent(&mut c, nas, 0x0020, &[], REPLY)
-        && said(&reply) == qmi::Outcome::Done
-        && let Some(dbm) = field(qmi::body(&reply), 0x01)
-            .and_then(|info| info.iter().take(4).map(|b| i32::from(*b as i8)).find(|d| (-150..=-30).contains(d)))
-    {
-        serving.dbm = Some(dbm);
-        serving.bars = Some(bars_of(dbm));
     }
     serving
 }
@@ -5453,13 +5636,18 @@ mod tests {
         assert!(registered(&[1, 0, 1, 4, 1, 8]));
         assert!(!registered(&[1, 0, 0, 4, 1, 8]), "registered but not attached is not attached");
         assert!(!registered(&[1, 0, 2, 4, 1, 8]), "the packet domain says detached");
-        assert!(!registered(&[2, 0, 1, 4, 1, 8]), "searching is not registered");
-        assert!(!registered(&[5, 0, 1, 4, 1, 8]), "roaming is not the state the call is gated on");
+        // Packet attached is enough: this modem keeps registration=searching
+        // after PS is up, and cycling the mode then drops the attach.
+        assert!(registered(&[2, 0, 1, 4, 1, 8]), "searching with the packet domain attached may still dial");
+        assert!(registered(&[5, 0, 1, 4, 1, 8]), "roaming with the packet domain attached may dial");
+        assert!(!registered(&[3, 0, 1, 4, 1, 8]), "denied is never a state to dial in");
         assert!(!registered(&[1, 0]), "a serving system too short to say it is not a yes");
         assert!(!registered(&[]), "no serving system is not a yes either");
     }
 
     #[test]
+    
+    
     fn a_card_status_is_said_of_both_slots_on_one_line() {
         let cards = [
             Card { slot: 1, state: "initializing", retries: 0, universal: false },

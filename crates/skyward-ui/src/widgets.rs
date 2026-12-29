@@ -298,6 +298,9 @@ pub struct CellMark {
     /// How many of the mark's own four bars the signal lights: nought where
     /// the measurement reached no bar, four where it reached every one.
     pub level: Option<u8>,
+    /// The signal in dBm, for filling the bars by strength rather than in
+    /// four steps alone. Nothing where the modem gave none.
+    pub dbm: Option<i32>,
     pub receiving: bool,
     pub sending: bool,
     /// The call's own throughput while it carried bytes: the figures and their
@@ -305,6 +308,12 @@ pub struct CellMark {
     /// none, which is a bar that says nothing of a call that is idle rather
     /// than one that goes at nought.
     pub flow: Option<(String, &'static str)>,
+    /// The radio the modem is on, as the stock bar tags it: `4G`, `5G`, …
+    /// drawn above the bars. Nothing where the modem named none.
+    pub rat: Option<&'static str>,
+    /// Whether a data call is up: the arrows stand only while one does, so a
+    /// phone whose data switch is off shows the bars alone.
+    pub data: bool,
 }
 
 /// Below this level the battery fills red while the cable is out.
@@ -545,10 +554,16 @@ fn wlan_mark(c: &mut Canvas, t: &Theme, w: &WlanMark, right: f32, cy: f32, ink: 
 // on, and how far the bars stand left of the arrows. The four bars and their
 // gaps come to the width the fan took, so the marks left of the battery stay
 // where the stock bar keeps them.
-const CELL_BAR_W_DP: f32 = 2.9;
-const CELL_BAR_GAP_DP: f32 = 1.7;
+const CELL_BAR_W_DP: f32 = 3.6;
+const CELL_BAR_GAP_DP: f32 = 1.8;
 const CELL_BAR_H_DP: [f32; 4] = [3.4, 6.2, 9.0, 11.8];
 const CELL_BARS_GAP_DP: f32 = 1.9;
+/// The generation tag with the bars, as the stock bar writes it: `4G` / `5G`.
+const RAT_PX_DP: f32 = 7.0;
+/// Digits sit on the baseline and stand above it. The tallest bar's top is
+/// `FAN_POINT_DP − CELL_BAR_H_DP[3]` above the bar's middle; the baseline is
+/// half a dp above that: snug to the bars' top, still clear of them.
+const RAT_BASE_DP: f32 = FAN_POINT_DP - CELL_BAR_H_DP[3] - 0.5;
 
 /// Mobile data in `ink`, left of `right` and on the bar's middle `cy`: the
 /// arrows out and in, which light while bytes go that way, the signal as four
@@ -579,23 +594,56 @@ const CELL_BARS_GAP_DP: f32 = 1.9;
 fn cell_mark(c: &mut Canvas, t: &Theme, f: &Fonts, cell: &CellMark, right: f32, cy: f32, ink: Rgba) -> f32 {
     let m = &t.m;
     let dim = t.pal.battery.empty;
-    let ax = right - m.dp(ARROW_HALF_DP);
-    arrows(c, t, ax, cy + m.dp(FAN_POINT_DP), cell.receiving, cell.sending, ink);
-    let mut left = ax - m.dp(ARROW_HALF_DP);
+    let mut left = right;
+    // The arrows stand only while a data call is up: a phone whose data
+    // switch is off shows the bars alone, as the stock bar does.
+    if cell.data {
+        let ax = left - m.dp(ARROW_HALF_DP);
+        arrows(c, t, ax, cy + m.dp(FAN_POINT_DP), cell.receiving, cell.sending, ink);
+        left = ax - m.dp(ARROW_HALF_DP);
+    }
     if let Some(level) = cell.level {
         let (bw, gap) = (m.dp(CELL_BAR_W_DP), m.dp(CELL_BAR_GAP_DP));
         let (foot, block) = (cy + m.dp(FAN_POINT_DP), bw * 4.0 + gap * 3.0);
         left -= m.dp(CELL_BARS_GAP_DP) + block;
-        let lit = level.min(CELL_BAR_H_DP.len() as u8);
+        // The generation tag the stock bar puts above the bars: `4G`, `5G`.
+        // It sits over the leftmost bar — the first of the four — not the
+        // middle of the whole row, which is where the stock bar keeps it.
+        if let Some(rat) = cell.rat {
+            let px = m.dp(RAT_PX_DP);
+            let (a, b) = f.speed.ink_span(rat, px);
+            let wide = b - a;
+            let x = left + bw / 2.0 - wide / 2.0 - a;
+            c.text(&f.speed, rat, x, cy + m.dp(RAT_BASE_DP), px, ink, None);
+        }
+        // Each bar is lit by the signal's own strength: with a dBm reading
+        // the fill runs continuously from weak to strong, and without one the
+        // four-step level still lights whole bars. Lit takes the bar's ink so
+        // a strong signal reads as filled; the rest is the empty grey.
+        let fill = match cell.dbm {
+            // −110 dBm and below is no signal; −50 and above fills the mark.
+            Some(dbm) => (((dbm + 110) as f32 / 60.0).clamp(0.0, 1.0) * CELL_BAR_H_DP.len() as f32)
+                .max(f32::from(level)),
+            None => f32::from(level),
+        };
         for (i, h) in CELL_BAR_H_DP.into_iter().enumerate() {
-            let (x, h) = (left + i as f32 * (bw + gap), m.dp(h));
-            let tone = if (i as u8) < lit { ink } else { dim };
-            c.fill_round_rect(x, foot - h, bw, h, bw / 2.0, tone);
+            let (x, full) = (left + i as f32 * (bw + gap), m.dp(h));
+            let lit = (fill - i as f32).clamp(0.0, 1.0);
+            if lit <= 0.0 {
+                c.fill_round_rect(x, foot - full, bw, full, bw / 2.0, dim);
+            } else if lit >= 1.0 {
+                c.fill_round_rect(x, foot - full, bw, full, bw / 2.0, ink);
+            } else {
+                // A part bar: the lit part on the foot, the rest above it dim.
+                let on = full * lit;
+                c.fill_round_rect(x, foot - full, bw, full - on, bw / 2.0, dim);
+                c.fill_round_rect(x, foot - on, bw, on, bw / 2.0, ink);
+            }
         }
     }
     match &cell.flow {
-        Some((figures, unit)) => speed(c, t, f, figures, unit, left - m.dp(MARK_GAP_DP), cy, ink),
-        None => left,
+        Some((figures, unit)) if cell.data => speed(c, t, f, figures, unit, left - m.dp(MARK_GAP_DP), cy, ink),
+        _ => left,
     }
 }
 
@@ -3582,20 +3630,25 @@ mod tests {
         let inked = |p: &[u8]| p[0] > 0;
         let (bw, gap) = (m.dp(CELL_BAR_W_DP), m.dp(CELL_BAR_GAP_DP));
         let (bars, foot) = (bw * 4.0 + gap * 3.0, cy + m.dp(FAN_POINT_DP));
-        // With nothing measured the mark is its arrows alone, ending at the
-        // mark's right and as wide as the WLAN's are, and no bar stands beside
-        // it, not even an empty one.
-        let (c, left) = draw(&CellMark { level: None, receiving: true, sending: false, flow: None });
+        // With nothing measured the mark is its arrows alone (while a data
+        // call is up), ending at the mark's right and as wide as the WLAN's
+        // are, and no bar stands beside it, not even an empty one.
+        let (c, left) = draw(&CellMark { level: None, dbm: None, receiving: true, sending: false, flow: None, rat: None, data: true });
         let arrows = ink_box(&c, Rect::new(0.0, 0.0, 400.0, 160.0), inked);
         assert!((arrows.2 - 380.0).abs() <= 1.0, "the arrows end at the mark's right: {arrows:?}");
         assert!((arrows.2 - arrows.0 - 2.0 * m.dp(ARROW_HALF_DP)).abs() <= 2.0, "as wide as the WLAN's are: {arrows:?}");
         assert!((left - arrows.0).abs() <= 1.0, "and the mark starts where they do: {left}");
+        // A mark with the data switch off has no arrows: the bars alone stand
+        // at the mark's right.
+        let (_c, _left) = draw(&CellMark { level: Some(2), dbm: None, receiving: false, sending: false, flow: None, rat: None, data: false });
+        let bars_only = ink_box(&c, Rect::new(0.0, 0.0, 400.0, 160.0), inked);
+        assert!((bars_only.2 - 380.0).abs() <= 1.0, "without a call the bars end at the mark's right: {bars_only:?}");
         // The bars stand left of the arrows, on one foot and each taller than
         // the one before it, keeping the width the fan took, and the level
         // lights them from the left, one bar for each step the measurement
         // reached.
         for (level, lit) in [(0u8, 0usize), (1, 1), (2, 2), (3, 3), (4, 4)] {
-            let (c, left) = draw(&CellMark { level: Some(level), receiving: false, sending: false, flow: None });
+            let (c, left) = draw(&CellMark { level: Some(level), dbm: None, receiving: false, sending: false, flow: None, rat: None, data: true });
             let mark = ink_box(&c, Rect::new(0.0, 0.0, 400.0, 160.0), inked);
             assert!((mark.0 - left).abs() <= 1.0, "the mark starts where the bars do at {level}: {mark:?}");
             assert!((mark.0 - (380.0 - 2.0 * m.dp(ARROW_HALF_DP) - m.dp(CELL_BARS_GAP_DP) - bars)).abs() <= 1.0, "and keeps the fan's width at {level}: {mark:?}");
@@ -3611,7 +3664,7 @@ mod tests {
         }
         // The figure the call goes at is part of the mark: it stands a gap
         // before the bars, and the mark starts where the figure does.
-        let (c, left) = draw(&CellMark { level: Some(3), receiving: true, sending: false, flow: Some(("41.0".into(), "KB/s")) });
+        let (c, left) = draw(&CellMark { level: Some(3), dbm: None, receiving: true, sending: false, flow: Some(("41.0".into(), "KB/s")), rat: None, data: true });
         let bars_left = 380.0 - 2.0 * m.dp(ARROW_HALF_DP) - m.dp(CELL_BARS_GAP_DP) - bars;
         let mark = ink_box(&c, Rect::new(0.0, 0.0, 400.0, 160.0), inked);
         assert!((mark.0 - left).abs() <= 1.0, "the mark starts where the figure does: {mark:?}");
@@ -3628,7 +3681,10 @@ mod tests {
         let t = Theme::dark(1200, 2608, 3.0);
         let f = crate::font::bundled();
         let m = &t.m;
-        let draw = |wlan: bool, figures: Option<&'static str>| {
+        // The generation tag is drawn over the leftmost bar and may overhang
+        // it; the figure's room is measured with the tag off so the two are
+        // not confused.
+        let draw = |wlan: bool, figures: Option<&'static str>, rat: Option<&'static str>| {
             let mut c = Canvas::filled(1200, 160, t.pal.bg);
             let bar = Bar {
                 clock: "01:27",
@@ -3636,9 +3692,12 @@ mod tests {
                 wlan: wlan.then(|| WlanMark { level: 3, receiving: true, sending: true, speed: "7.02".into(), unit: "KB/s" }),
                 cell: Some(CellMark {
                     level: Some(3),
+                    dbm: Some(-80),
                     receiving: figures.is_some(),
                     sending: false,
                     flow: figures.map(|figures| (figures.to_string(), "KB/s")),
+                    rat,
+                    data: true,
                 }),
                 data: None,
                 slot: None,
@@ -3651,7 +3710,7 @@ mod tests {
         let gap = m.dp(MARK_GAP_DP);
         let right = m.w as f32 - m.status_right - m.dp(BATTERY_W_DP + BATTERY_CAP_DP);
         let bars_left = right - gap - 2.0 * m.dp(ARROW_HALF_DP) - m.dp(CELL_BARS_GAP_DP) - (m.dp(CELL_BAR_W_DP) * 4.0 + m.dp(CELL_BAR_GAP_DP) * 3.0);
-        let (idle, busy) = (draw(false, None), draw(false, Some("41.0")));
+        let (idle, busy) = (draw(false, None, None), draw(false, Some("41.0"), None));
         // A call that is up and carries nothing: no figure stands on the bar,
         // which is what the marks with nothing to say look like without one.
         let leftmost = |c: &Canvas| ink_box(c, Rect::new(600.0, 0.0, m.w as f32 - 600.0, 160.0), inked).0;
@@ -3674,9 +3733,24 @@ mod tests {
         // not, so the figure is not one hung on its own at the far end.
         let rest = |c: &Canvas| ink_box(c, Rect::new(bars_left - 1.0, 0.0, m.w as f32 - bars_left, 160.0), inked);
         assert_eq!(rest(&idle), rest(&busy), "the rest of the bar is the same whether the call carries bytes or not");
+        // Only the room above the tallest bar: the tag's glyphs live there
+        // and the bars do not, so whatever is inked is the tag alone.
+        let with_rat = draw(false, None, Some("4G"));
+        let no_rat = draw(false, None, None);
+        let cell_left = right - m.dp(CELL_BARS_GAP_DP) - (m.dp(CELL_BAR_W_DP) * 4.0 + m.dp(CELL_BAR_GAP_DP) * 3.0) - m.dp(24.0);
+        let bars_top = t.m.status_cy + m.dp(FAN_POINT_DP) - m.dp(CELL_BAR_H_DP[3]);
+        let above = Rect::new(cell_left, 0.0, right - cell_left + 1.0, bars_top - 0.5);
+        let tag = ink_box(&with_rat, above, inked);
+        let bars_only = ink_box(&no_rat, Rect::new(cell_left, 0.0, right - cell_left + 1.0, 120.0), inked);
+        // The tag is drawn and sits entirely above the bars.
+        assert!(tag.2 > tag.0 + 2.0 && tag.3 > tag.1, "the tag is inked above the bars: tag={tag:?} bars_top={bars_top}");
+        assert!(tag.3 < bars_top, "the tag's bottom is above the tallest bar: tag bottom={} bars_top={bars_top}", tag.3);
+        // Over the leftmost bar, not the middle of the row.
+        assert!(tag.0 < bars_only.0 + m.dp(CELL_BAR_W_DP) + m.dp(2.0), "the tag starts over the leftmost bar: tag={tag:?} bars_only={bars_only:?}");
+
         // With a network joined the two marks stand side by side: the call's
         // ends a gap short of the fan, and the fan starts where its room ends.
-        let joined = draw(true, Some("41.0"));
+        let joined = draw(true, Some("41.0"), None);
         let fan_left = right - m.dp(ARROWS_IN_DP) - m.dp(FAN_LEFT_OF_ARROWS_DP) - m.dp(FAN_OUTER_DP.1) * FAN_HALF.sin();
         let signal = ink_box(&joined, Rect::new(600.0, 0.0, fan_left - 601.0, 160.0), inked);
         assert!((signal.2 - (fan_left - gap)).abs() <= 2.0, "the call's mark ends a gap short of the fan: {signal:?}");

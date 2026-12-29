@@ -133,9 +133,20 @@ pub struct Started {
 }
 
 impl From<Service> for Started {
-    /// A program init gives nothing besides what `service` says.
+    /// A program init gives nothing besides what `service` says, including
+    /// the environment pairs the device configuration names (LD_PRELOAD and
+    /// the like) — without them the installed system's libhidlbase never
+    /// loads and keymasterd exits at once.
     fn from(service: Service) -> Started {
-        Started { service, sockets: Vec::new(), environment: Vec::new(), anew: false }
+        let environment = service
+            .environment
+            .iter()
+            .filter_map(|pair| match pair.as_slice() {
+                [name, value] => Some((name.clone(), value.clone())),
+                _ => None,
+            })
+            .collect();
+        Started { service, sockets: Vec::new(), environment, anew: false }
     }
 }
 
@@ -179,10 +190,16 @@ pub fn steps(phone: &Phone) -> Result<Vec<Step>> {
         }
     }
 
-    ensure!(described(phone, Kind::Aidl, KEYS).is_some(), "the phone describes no {KEYS}");
-    let keys = behind(phone, "the key service", KEYS, |file| file.contains("keymint") && !file.contains("strongbox"))?;
-    let with_keys = |d: &Described| d.instance == INSTANCE && KEY_PACKAGES.contains(&d.package.as_str());
-    start(&mut out, started(phone, keys, Ready::Service(KEYS.into()), besides(phone, keys, KEYS, with_keys)));
+    // A phone that describes KeyMint gets its HAL from here. One that only
+    // has the older Keymaster HIDL (MIX 4 / odin) has no KeyMint to start;
+    // its HAL is in the device configuration's `[[service]]`, and the rest
+    // of these steps — the hardware directory, gatekeeper, boot control —
+    // still apply.
+    if described(phone, Kind::Aidl, KEYS).is_some() {
+        let keys = behind(phone, "the key service", KEYS, |file| file.contains("keymint") && !file.contains("strongbox"))?;
+        let with_keys = |d: &Described| d.instance == INSTANCE && KEY_PACKAGES.contains(&d.package.as_str());
+        start(&mut out, started(phone, keys, Ready::Service(KEYS.into()), besides(phone, keys, KEYS, with_keys)));
+    }
 
     let (credentials, credentials_kind) = offered(phone, CREDENTIALS).context("the phone describes no credential service")?;
     let (boot, boot_kind) = offered(phone, BOOT).context("the phone describes no boot control")?;
@@ -417,6 +434,7 @@ fn started(phone: &Phone, program: &Program, ready: Ready, registers: Vec<String
         user: program.user.clone(),
         groups: program.groups.clone(),
         capabilities: program.capabilities.clone().unwrap_or_default(),
+        environment: Vec::new(),
     };
     Started { service, sockets: program.sockets.clone(), environment: program.environment.clone(), anew: false }
 }

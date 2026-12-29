@@ -461,7 +461,7 @@ no_address = "無法取得 IP 位址"
 
 [update.unanswered]
 login = "檢查更新失敗，目前連線的 Wi-Fi 網路需要先在網頁上登入才能連上網際網路，Skyward 無法開啟網頁登入。可以改用無需登入的網路，例如手機熱點。"
-offline = "檢查更新失敗，目前連線的 Wi-Fi 網路無法連上網際網路：{why}"
+offline = "檢查更新失敗，目前網路無法連上網際網路：{why}"
 failed = "檢查更新失敗：{why}"
 
 [download.failed]

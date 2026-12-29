@@ -12,8 +12,8 @@
 | cargo-ndk | **4.1.2**（`cargo install cargo-ndk --version 4.1.2 --locked`） |
 | 宿主机 | **Linux 或 WSL**。Windows 上无法构建：`skyward-bootimg` 用了 Unix 专属 API（权限位、
   `symlink`、`mknod`） |
-| Magisk 工具 | 已随仓库提供：`devices/xuanyuan/magisk/`（Stable）与 `devices/xuanyuan/magisk-alpha/`（Alpha），
-  见 [magisk.md](magisk.md#2-工具从哪来)。无需单独构建 |
+| Magisk 工具 | 已随仓库提供：共用目录 `tools/magisk/`（Stable）与 `tools/magisk-alpha/`（Alpha），
+  路径由 `devices/<codename>.toml` 的 `[tools]` 指定，见 [magisk.md](magisk.md#2-工具从哪来)。无需单独构建 |
 
 ## 2. Android NDK 的三个坑
 
@@ -107,9 +107,8 @@ skyward-pack recovery \
   --font resources/fonts/MiSansVF.ttf \
   --mono resources/fonts/KirkMono-Regular.ttf \
   --mono-license resources/fonts/KirkMono-OFL.txt \
-  --magisk-dir devices/xuanyuan/magisk \
-  --magisk-alpha-dir devices/xuanyuan/magisk-alpha \
-  --sukisu-dir devices/xuanyuan/sukisu \
+  --magisk-dir tools/magisk \
+  --magisk-alpha-dir tools/magisk-alpha \
   --out out/skyward-xuanyuan-OS4.0.5.0.XOACNXM-magisk.img
 ```
 
@@ -132,7 +131,7 @@ skyward-pack list out/skyward-xuanyuan-OS4.0.5.0.XOACNXM-magisk.img | grep 'syst
 
 # 取回 Magisk 主程序并核对，必须与仓库里的一致
 skyward-pack cat out/skyward-xuanyuan-OS4.0.5.0.XOACNXM-magisk.img system/bin/magisk/magisk | sha256sum
-sha256sum devices/xuanyuan/magisk/magisk
+sha256sum tools/magisk/magisk
 ```
 
 镜像尺寸应**正好等于 recovery 分区容量**（`xuanyuan` 为 `104857600` 字节）。
@@ -179,7 +178,7 @@ ndk cargo clippy --locked --workspace --all-targets \
 | `check` | **门槛**：`cargo clippy --locked --workspace --all-targets -- -D warnings`、`cargo test --locked --workspace`、`cargo ndk -t arm64-v8a --platform 30 clippy --locked --workspace --all-targets -- -D warnings`。任一失败则 CI 红，不产出镜像 |
 | `tools` | 用 cargo-ndk 构建 `skyward` + `system-init`(static) + `skyward-pack`，上传 tools artifact |
 | `devices` | 列出 `devices/*.toml`，为 `recovery` job 提供 matrix |
-| `recovery` | matrix 每设备：`skyward-pack stock` 从**原厂包 URL**（设备配置里）取 `stock/recovery.img`（actions/cache 缓存）→ `skyward-pack recovery --magisk-dir --magisk-alpha-dir --sukisu-dir …` 打包 → zip → 上传 artifact |
+| `recovery` | matrix 每设备：`skyward-pack stock` 从**原厂包 URL**（设备配置里）取 `stock/recovery.img`（actions/cache 缓存）→ `skyward-pack recovery`（读 toml `[tools]`/`[sukisu]`，CLI 可覆盖）打包 → zip → 上传 artifact |
 | `release` | 仅打 `v*` tag：`gh release create` 发 zip + SHA256SUMS |
 
 与本地构建的关系：

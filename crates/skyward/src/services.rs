@@ -83,7 +83,12 @@ pub fn start(programs: &[Started], libraries: Option<&Path>) -> Result<()> {
         let waiting = s.clone();
         let name = Path::new(&s.path).file_name().map_or_else(|| s.path.clone(), |n| n.to_string_lossy().into_owned());
         thread::Builder::new().name(name).spawn(move || supervise(&s, &who, &given)).context("start a supervising thread")?;
-        ready(&waiting)?;
+        // A program that does not become ready in time is kept running and
+        // the ones after it start anyway: one broken HAL (keymaster on this
+        // phone) must not stop the WLAN or the rest of the keys from coming up.
+        if let Err(e) = ready(&waiting) {
+            skyward_sys::kmsg(&format!("{e:#}; the programs after it start anyway"))?;
+        }
     }
     Ok(())
 }

@@ -538,7 +538,7 @@ no_address = "Couldn't get an IP address"
 # Why the update server gave no answer.
 [update.unanswered]
 login = "Couldn't check for updates. The Wi-Fi network joined needs a sign-in in a browser before it reaches the internet, and Skyward has no browser to sign in with. Use a network that needs no sign-in instead, such as a phone's hotspot."
-offline = "Couldn't check for updates. The Wi-Fi network joined doesn't reach the internet: {why}"
+offline = "Couldn't check for updates. The network joined doesn't reach the internet: {why}"
 failed = "Couldn't check for updates: {why}"
 
 # Why downloading the full package did not end with it whole.

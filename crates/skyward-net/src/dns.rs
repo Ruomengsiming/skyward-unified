@@ -72,13 +72,23 @@ fn id() -> u16 {
     (now.subsec_nanos() ^ std::process::id()) as u16
 }
 
+/// Public resolvers to fall back on where the network named none: a data
+/// call that answered with no DNS still has to look names up, or every
+/// page that reaches a server fails as though the network were down.
+const FALLBACK: [Ipv4Addr; 2] = [Ipv4Addr::new(223, 5, 5, 5), Ipv4Addr::new(119, 29, 29, 29)];
+
 /// The IPv4 addresses of `host`, asked of `servers` in turn.
 pub fn lookup(host: &str, servers: &[Ipv4Addr]) -> Result<Vec<Ipv4Addr>> {
     if let Ok(address) = host.parse::<Ipv4Addr>() {
         return Ok(vec![address]);
     }
-    let servers: Vec<SocketAddrV4> = servers.iter().map(|server| SocketAddrV4::new(*server, PORT)).collect();
-    ask_in_turn(host, &servers)
+    let named: Vec<SocketAddrV4> = servers.iter().map(|server| SocketAddrV4::new(*server, PORT)).collect();
+    let ask: Vec<SocketAddrV4> = if named.is_empty() {
+        FALLBACK.iter().map(|server| SocketAddrV4::new(*server, PORT)).collect()
+    } else {
+        named
+    };
+    ask_in_turn(host, &ask)
 }
 
 /// The IPv4 addresses of `host`, asked of the servers at `servers` one

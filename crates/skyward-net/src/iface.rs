@@ -112,6 +112,8 @@ pub fn configure(interface: &str, address: Ipv4Addr, mask: Ipv4Addr, router: Opt
         pad2: 0,
         pad3: 0,
         pad4: std::ptr::null_mut(),
+        // rtentry.metric is metric+1, so 1 is kernel metric 0: the WLAN
+        // default stays ahead of a cellular route at 30000 while both are up.
         metric: 1,
         dev: name.as_mut_ptr(),
         mtu: 0,

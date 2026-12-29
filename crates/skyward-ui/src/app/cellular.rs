@@ -229,13 +229,19 @@ impl Cellular {
         self.card(slot).is_some_and(Sim::holds)
     }
 
-    /// The signal the call's own card has, in the status bar's four bars:
-    /// none where the modem measured nothing, and of no card but the one the
-    /// call is on, which is the one the runtime measured.
+    /// The signal the status bar shows: the call's own card's where a call is
+    /// up, else the first card the modem measured — so the bars stand while
+    /// the data switch is off, as long as the radio has measured them.
     pub fn call_bars(&self) -> Option<u8> {
-        let sim = self.card(self.active_slot?)?;
-        let bars = u8::try_from(sim.bars?).ok()?;
-        Some(bars.min(4))
+        if let Some(sim) = self.active_slot.and_then(|slot| self.card(slot))
+            && let Some(bars) = sim.bars
+        {
+            return u8::try_from(bars).ok().map(|b| b.min(4));
+        }
+        self.sims
+            .iter()
+            .filter_map(|sim| sim.bars)
+            .find_map(|bars| u8::try_from(bars).ok().map(|b| b.min(4)))
     }
 }
 
@@ -391,30 +397,49 @@ impl App {
     }
 
     /// What the status bar shows of mobile data: the signal as four bars
-    /// wherever the modem measured it, the arrows of the bytes going each
-    /// way, and how fast they went in all.
+    /// wherever the modem measured it, the generation tag above them, the
+    /// arrows of the bytes going each way while a call is up, and how fast
+    /// they went in all.
     ///
-    /// The bars are the call's own card's, and stand only where a
-    /// measurement of it holds: a row of empty bars would read as a signal
-    /// measured at nothing, which is a different thing from one nothing
-    /// measured. Nothing shows at all where there is neither a measurement
-    /// nor a call, which is what a phone with no modem, a call held back by a
-    /// PIN, or a call that is off says: the bar keeps quiet rather than hang a
-    /// figure on it.
-    ///
-    /// The figure is the call's own throughput over the last second, and it
-    /// stands with the bars only while the call carried bytes: a call that is
-    /// up and idle says nothing of its speed, where a figure of nought would
-    /// read as a measurement of one.
+    /// The bars stand wherever a measurement holds — with the data switch on
+    /// or off — so a phone whose radio is up always shows its signal. The
+    /// arrows and the figure are the call's: they stand only while a data
+    /// call is up, and the figure only while it carried bytes, which a figure
+    /// of nought would read as a measurement of one.
     pub fn cell_mark(&self) -> Option<CellMark> {
         let c = self.state.cellular.as_ref()?;
+        // The signal the bars are of: the call's card's where a call is up,
+        // else the first card the modem measured.
+        let sim = c
+            .active_slot
+            .and_then(|slot| c.card(slot))
+            .or_else(|| c.sims.iter().find(|s| s.bars.is_some() || s.dbm.is_some()))
+            .or_else(|| c.sims.first());
         let level = c.call_bars();
         if level.is_none() && !c.connected {
             return None;
         }
+        let technology = sim.map(|s| s.technology.as_str()).unwrap_or("");
+        let rat = match technology {
+            "5G NR" | "5G" => Some("5G"),
+            "LTE" | "4G" => Some("4G"),
+            "UMTS" | "TD-SCDMA" | "HSPA+" | "HSPA" => Some("3G"),
+            "GSM" | "CDMA1X" | "EVDO" | "1xRTT" => Some("2G"),
+            _ => None,
+        };
         let flow = self.state.cellular_flow;
-        let carried = flow.rx + flow.tx;
-        Some(CellMark { level, receiving: flow.receiving, sending: flow.sending, flow: (carried > 0).then(|| fmt::speed(carried)) })
+        let carried = if c.enabled { flow.rx + flow.tx } else { 0 };
+        Some(CellMark {
+            level,
+            dbm: sim.and_then(|s| s.dbm),
+            receiving: c.enabled && flow.receiving,
+            sending: c.enabled && flow.sending,
+            flow: (carried > 0).then(|| fmt::speed(carried)),
+            rat,
+            // The arrows and the figure follow the data switch, not merely a
+            // link the kernel may still hold: off means bars alone.
+            data: c.enabled,
+        })
     }
 
     /// The card chosen for the call: a card the phone does not hold is not
@@ -695,12 +720,21 @@ mod tests {
             Some(("41.0", "KB/s")),
             "how fast they went, beside the bars"
         );
-        // A call asked for but not up, with nothing measured: no mark at all.
+        // A call held back by a PIN: the radio may still have measured the
+        // signal, so the bars stand — without a call, no arrows or figure.
         let mut view = view.clone();
         view.connected = false;
+        view.enabled = false;
         view.state = String::from("pin_required");
         view.active_slot = None;
         app.set_cellular(Some(Cellular::from_view(&view)));
-        assert!(app.cell_mark().is_none(), "a call held back by a PIN shows nothing");
+        let mark = app.cell_mark().expect("a signal the modem measured still shows");
+        assert_eq!(mark.level, Some(3), "the bars are the measured signal");
+        assert!(!mark.data, "with no call up the mark is not of a call");
+        assert!(mark.flow.is_none() && !mark.receiving && !mark.sending, "and carries no figure or arrows");
+        // Nothing measured: no mark at all.
+        view.cards = vec![CardView { slot: 1, subscription: 1, state: "ready".into(), retries: Some(3), ..CardView::default() }];
+        app.set_cellular(Some(Cellular::from_view(&view)));
+        assert!(app.cell_mark().is_none(), "a card the modem measured nothing of shows nothing");
     }
 }

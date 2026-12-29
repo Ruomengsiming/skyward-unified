@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 mod backup;
 #[cfg(target_os = "android")]
 mod cellular;
+mod signal;
 #[cfg(any(target_os = "android", test))]
 mod charging;
 #[cfg(target_os = "android")]
@@ -596,10 +597,11 @@ fn main() -> Result<()> {
         Cmd::Data { credential, close: false } => {
             use skyward_crypto::data;
             let binder = skyward_binder::driver::Binder::open()?;
+            let hardware = skyward_binder::driver::Binder::hardware()?;
             // A partition the phone's table has encrypted in no way opens
             // with no key service.
             let service = match data::keyed()? {
-                true => Some(skyward_crypto::keymint::KeyMint::open(&binder)?),
+                true => Some(skyward_crypto::keyservice::KeyService::open(&binder, &hardware)?),
                 false => None,
             };
             let opening = data::open_without_credential(service.as_ref())?;
@@ -748,9 +750,17 @@ fn bring_up(cfg: &DeviceConfig, slot: skyward_vab::Slot, found: Result<keys::Fou
     for path in load_modules(cfg, &cfg.modules.load)? {
         skyward_sys::kmsg(&format!("loaded {}", path.display()))?;
     }
+    setup_binder()?;
     if !cfg.owners.is_empty() {
         let handed = hand_over(&cfg.owners)?;
         skyward_sys::kmsg(&format!("{handed} of the phone's own files handed to the accounts its init gives them"))?;
+    }
+    // libxml2 on the installed system needs libandroidicu from the i18n
+    // bundle; without it qseecomd (and so keymasterd) cannot link.
+    match secure::bundle("com.android.i18n") {
+        Ok(Some(at)) => skyward_sys::kmsg(&format!("the i18n bundle is at {}", at.display()))?,
+        Ok(None) => skyward_sys::kmsg("the phone carries no i18n bundle")?,
+        Err(e) => skyward_sys::kmsg(&format!("the i18n bundle did not open: {e:#}"))?,
     }
     // The programs that use the phone's keys are linked against libraries
     // the recovery's own folder does not hold, so these are in place before
@@ -774,6 +784,10 @@ fn bring_up(cfg: &DeviceConfig, slot: skyward_vab::Slot, found: Result<keys::Fou
         secure::prepare_hardware_directory(&hardware)?;
         skyward_sys::kmsg("the directory for the phone's hardware services can run")?;
     }
+    // Both directories have to be taking calls before anything registers or
+    // asks what is described: without them every lookup answers "the other
+    // side is gone" and the rest of this function never runs.
+    secure::ensure_directories()?;
     // A program that registers with the service directory needs the
     // directory to know the phone describes what it registers, and so does
     // the secure element service where the recovery serves it. The WLAN's
@@ -801,11 +815,17 @@ fn bring_up(cfg: &DeviceConfig, slot: skyward_vab::Slot, found: Result<keys::Fou
         skyward_sys::kmsg(&format!("the phone's own libraries are at {}", dir.display()))?;
     }
     services::start(&services, libraries.as_deref())?;
-    let steps = found.context("make out from the phone's partitions how its keys are used")?;
-    for line in keys::describe(&steps) {
-        skyward_sys::kmsg(&format!("for the phone's keys: {}", line.replace("\n  ", ", ")))?;
+    // A phone that does not describe how its keys are used still gets the
+    // configuration's programs, which are already running above.
+    match found {
+        Ok(steps) => {
+            for line in keys::describe(&steps) {
+                skyward_sys::kmsg(&format!("for the phone's keys: {}", line.replace("\n  ", ", ")))?;
+            }
+            keys::start(&steps, &module_folders(cfg)?)?;
+        }
+        Err(e) => skyward_sys::kmsg(&format!("the programs of the phone's keys are not known: {e:#}"))?,
     }
-    keys::start(&steps, &module_folders(cfg)?)?;
     // The charger's driver keeps the current the port gives at the floor it
     // starts from, and the programs Android raises it with run in no
     // recovery: without this the phone charges at a quarter of an ampere.
@@ -869,6 +889,43 @@ fn start_logd(logd: &skyward_config::Logd) -> Result<()> {
     skyward_sys::set_prop("ctl.start", "logd")?;
     skyward_sys::wait_prop("logd.ready", "true", LOGD_READY)?;
     skyward_sys::kmsg(&format!("logd runs with {} libraries of the installed system", logd.libraries.len()))
+}
+
+/// Mount the binder filesystem and point the nodes the phone's own
+/// programs open at it: a recovery uses none of binder itself and leaves
+/// none of its nodes in place, while the secure world's services
+/// register with the service directory over `/dev/binder` and reach the
+/// hardware over `/dev/hwbinder`.
+#[cfg(target_os = "android")]
+fn setup_binder() -> Result<()> {
+    use std::ffi::CString;
+    use std::os::unix::fs::symlink;
+    const BINDERFS: &str = "/dev/binderfs";
+    let root = Path::new(BINDERFS);
+    if !root.join("binder").exists() {
+        std::fs::create_dir_all(root).with_context(|| format!("make {BINDERFS}"))?;
+        let (source, target, fs) = (CString::new("binder")?, CString::new(BINDERFS)?, CString::new("binder")?);
+        if unsafe { libc::mount(source.as_ptr(), target.as_ptr(), fs.as_ptr(), 0, std::ptr::null()) } != 0 {
+            let e = std::io::Error::last_os_error();
+            if e.raw_os_error() != Some(libc::EBUSY) {
+                return Err(e).with_context(|| format!("mount binder at {BINDERFS}"));
+            }
+        }
+    }
+    let mut made = 0;
+    for name in ["binder", "hwbinder", "vndbinder"] {
+        let to = root.join(name);
+        let link = Path::new("/dev").join(name);
+        if !link.exists() && to.exists() {
+            symlink(&to, &link).with_context(|| format!("point {} at {}", link.display(), to.display()))?;
+            made += 1;
+        }
+        if to.exists() {
+            std::fs::set_permissions(&to, std::os::unix::fs::PermissionsExt::from_mode(0o666))
+                .with_context(|| format!("open {} to every program", to.display()))?;
+        }
+    }
+    skyward_sys::kmsg(&format!("the secure world's binder is at {BINDERFS}, with {made} nodes pointed at it"))
 }
 
 /// Put the libraries the phone keeps where a recovery's loader does not
@@ -939,7 +996,12 @@ fn mount_firmware(partition: &str) -> Result<()> {
 /// made under a build it does not know, and refuses them. The recovery's
 /// property files leave these out so that they can be set here instead.
 #[cfg(target_os = "android")]
-const BUILD_VERSION: [&str; 3] = ["ro.build.version.release", "ro.build.version.security_patch", "ro.vendor.build.security_patch"];
+const BUILD_VERSION: [&str; 4] = [
+    "ro.build.version.release",
+    "ro.build.version.sdk",
+    "ro.build.version.security_patch",
+    "ro.vendor.build.security_patch",
+];
 
 /// Set each of [`BUILD_VERSION`] to the installed system's value. An earlier
 /// run of the recovery service may have set it already, and init sets such

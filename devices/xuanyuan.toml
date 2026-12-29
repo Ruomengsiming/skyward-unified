@@ -166,3 +166,15 @@ input_current_limit = 900000
 [haptics]
 resonance = "/sys/class/qcom-haptics/lra_frequency_hz"
 strength = { lightest = 0.25, strongest = 0.75 }
+
+# Shared root tools under tools/. SukiSU is baked at pack time from the
+# stock init_boot + kernel image named below (GKI only).
+[tools]
+magisk = true
+magisk_alpha = true
+
+[sukisu]
+init_boot = "stock/xuanyuan-init_boot.img"
+kernel_image = "stock/xuanyuan-boot.img"
+nova = "v3.0.0"
+cache = "target/sukisu/xuanyuan"

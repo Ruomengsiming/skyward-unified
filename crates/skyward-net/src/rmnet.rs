@@ -403,6 +403,13 @@ pub fn ipa_egress_v2(link: &str) -> Result<u32> {
         }
         let error = std::io::Error::last_os_error();
         refused.push(format!("{} ({error})", via.named()));
+        // This kernel's IPA has no V2 egress ioctl (ENOTTY on every fd).
+        // Fall back to the older aggregation request the AERA dial used:
+        // op 6 with the uplink format word, which this driver does answer.
+        if error.raw_os_error() == Some(libc::ENOTTY) {
+            let answer = ipa(link, [IPA_AGGREGATION, 0x1e, 0, 0, 0, 0])?;
+            return Ok(if answer.already { PIPE_EXISTS } else { PIPE_SUCCESS });
+        }
     }
     bail!("the IPA driver took no egress V2 request on any of {}", refused.join("; "))
 }

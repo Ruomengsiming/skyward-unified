@@ -63,7 +63,7 @@ paths = [
 [[service]]
 path = "/vendor/bin/sh"
 args = ["/vendor/bin/init.kernel.post_boot.sh"]
-libraries = ["/system/lib64", "/vendor/lib64"]
+libraries = ["/mnt/system/system/lib64", "/system/lib64", "/vendor/lib64"]
 oneshot = true
 user = "root"
 groups = ["root", "system", "wakelock", "graphics"]
@@ -125,7 +125,7 @@ ready_property = "vendor.sys.listeners.registered"
 # Skyward reaches it over hwbinder to decrypt /data.
 [[service]]
 path = "/vendor/bin/hw/android.hardware.keymaster@4.1-service-qti"
-libraries = ["/system/lib64", "/vendor/lib64", "/apex/com.android.runtime/lib64/bionic"]
+libraries = ["/mnt/system/system/lib64", "/system/lib64", "/vendor/lib64", "/apex/com.android.runtime/lib64/bionic"]
 # The recovery's libhidlbase lacks Parcel::markSensitive; preload the
 # installed system's copy. libutils is needed too or the HAL dies at
 # start. adbd keeps the recovery's own.
@@ -140,10 +140,13 @@ ready_hardware_service = "android.hardware.keymaster@4.1::IKeymasterDevice/defau
 # its listeners (ready_property above holds it).
 [[service]]
 path = "/vendor/bin/keymasterd"
+# Root in the recovery: as `system` it exits 1 immediately (the phone's own
+# init can drop it that way; this recovery's credential hand-off cannot).
+# qseecomd runs as root here for the same reason.
 libraries = ["/system/lib64", "/vendor/lib64", "/apex/com.android.runtime/lib64/bionic"]
 environment = [["LD_PRELOAD", "/mnt/system/system/lib64/libhidlbase.so:/mnt/system/system/lib64/libutils.so"]]
-user = "system"
-groups = ["system", "drmrpc"]
+user = "root"
+groups = ["root", "drmrpc"]
 
 # The phone's credential service: the secure world counts the wrong answers
 # and holds off further ones, and gives back the note the key service wants
@@ -154,7 +157,7 @@ groups = ["system", "drmrpc"]
 # as gatekeeper-1-0.
 [[service]]
 path = "/vendor/bin/hw/android.hardware.gatekeeper@1.0-service-qti"
-libraries = ["/system/lib64", "/vendor/lib64", "/apex/com.android.runtime/lib64/bionic"]
+libraries = ["/mnt/system/system/lib64", "/system/lib64", "/vendor/lib64", "/apex/com.android.runtime/lib64/bionic"]
 environment = [["LD_PRELOAD", "/mnt/system/system/lib64/libhidlbase.so:/mnt/system/system/lib64/libutils.so"]]
 user = "system"
 groups = ["system", "drmrpc"]
@@ -346,3 +349,10 @@ ready_hardware_service = "android.hardware.boot@1.1::IBootControl/default"
 path = "/system/bin/aera-cellular-launch.sh"
 user = "root"
 groups = ["root"]
+
+# Shared root tools under tools/ (one copy for all devices). No [sukisu]:
+# MIX 4 is 5.4 QGKI without init_boot — SukiSU cannot be installed.
+[tools]
+magisk = true
+magisk_alpha = true
+magisk_runtime = true

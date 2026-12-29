@@ -792,6 +792,14 @@ fn bring_up(cfg: &Config, modules: &[PathBuf]) -> Result<()> {
         for file in &cfg.firmware {
             place(file)?;
         }
+        if !cfg.pre_modules.is_empty() {
+            for path in skyward_modules::load(modules, &cfg.pre_modules)? {
+                skyward_sys::kmsg(&format!("loaded {}", path.display()))?;
+            }
+            for w in &cfg.pre_writes {
+                fs::write(&w.path, &w.value).with_context(|| format!("write {} to {}", w.value, w.path))?;
+            }
+        }
         for path in skyward_modules::load(modules, &cfg.modules)? {
             skyward_sys::kmsg(&format!("loaded {}", path.display()))?;
         }
@@ -819,9 +827,13 @@ fn bring_up(cfg: &Config, modules: &[PathBuf]) -> Result<()> {
 }
 
 /// Whether what the driver answered says it has the interface but is not
-/// ready to have it taken up yet.
+/// ready to have it taken up yet. The WCN driver answers EBUSY while firmware
+/// is still loading, and EAGAIN while its data path is still coming up —
+/// either way the open is tried again rather than failed.
 fn still_coming_up(e: &anyhow::Error) -> bool {
-    e.chain().filter_map(|c| c.downcast_ref::<std::io::Error>()).any(|io| io.raw_os_error() == Some(libc::EBUSY))
+    e.chain().filter_map(|c| c.downcast_ref::<std::io::Error>()).any(|io| {
+        matches!(io.raw_os_error(), Some(libc::EBUSY) | Some(libc::EAGAIN) | Some(libc::EINTR))
+    })
 }
 
 /// Put a file the driver asks for where the firmware loader looks. One the

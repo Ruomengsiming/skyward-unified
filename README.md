@@ -87,6 +87,18 @@ light and dark follow the theme, with no colour hardcoded. The carrier's name co
 from the serving network's PLMN as the modem reports it and a built-in table
 (`46011` for China Telecom and so on), not from the card's own name.
 
+**Routing and switch policy** (aligned with Android):
+
+| Condition | Behaviour |
+| --- | --- |
+| Wi-Fi connected | Prefer Wi-Fi (default route metric **0**) |
+| Wi-Fi off / unreachable, mobile-data switch on | Use cellular (default route metric **30000**) |
+| Mobile-data switch | Controls the cellular **PDN only**: on = may carry traffic; off = no cellular data path, radio stays up |
+| Radio / modem | Always registers and measures signal; the status bar shows the bars whenever a measurement exists |
+| Wi-Fi and cellular both up | Kernel picks the lower metric → Wi-Fi wins; if Wi-Fi drops and the PDN is still up, traffic falls over to cellular |
+
+Details and how to verify are in [docs/cellular-conclusion.md §9](docs/cellular-conclusion.md).
+
 **Merge state**: the strategies, the page and their tests (547 UI tests, 38 config
 tests) are in the code; **the merged branch itself has not been run on a phone yet**.
 The conclusions each original repository verified still hold.

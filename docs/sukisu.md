@@ -41,7 +41,7 @@ GKI 设备上 SukiSU 有两种装法：一是像 Magisk 那样在手机上对 `i
 
 ### 2.2 镜像文件
 
-本分支从 `devices/xuanyuan/sukisu/` 读取两个镜像，打包时整目录放进 recovery ramdisk：
+打包期从缓存 `target/sukisu/xuanyuan/` 读取两个镜像（路径见 toml `[sukisu].cache`），校验 `kernel.txt` 与 stock 镜像抽出的内核一致后放进 recovery ramdisk：
 
 | 文件 | 内容 | 用途 | ramdisk 路径 | 权限 |
 | --- | --- | --- | --- | --- |
@@ -59,8 +59,8 @@ SukiSU-Nova 版本（如 `v3.0.0`），供页面「检查更新」比对。
 
 ### 3.1 打包
 
-`skyward-pack recovery --sukisu-dir devices/xuanyuan/sukisu …` 会把该目录下所有普通文件以 `0644`
-写入 `system/bin/sukisu/`（见 [build.md](build.md)）。不带这个参数就出一个不含 SukiSU 的镜像。
+`skyward-pack recovery` 在 toml 配置了 `[sukisu]` 且缓存与内核匹配时，把缓存目录下的文件以 `0644`
+写入 `system/bin/sukisu/`（含 `kernel.txt`）。缺 stock 镜像或缓存不匹配则**跳过 SukiSU** 并警告，不阻断出包。
 
 ### 3.2 安装 / 卸载写哪里
 
@@ -98,7 +98,7 @@ SukiSU 预烘焙的是 `init_boot`，所以写回 `/dev/block/by-name/init_boot{
    或移除」，不给任何操作入口。状态行**直接展示，不再是可点的入口**。
 2. **内核**：镜像适配内核 / 本机当前内核 / 校验结果（匹配或不匹配）。
 3. **操作**：**安装 SukiSU** 与 **移除 SukiSU** 两个入口。
-4. **检查更新**：`devices/xuanyuan/sukisu/version` 里的 SukiSU-Nova 版本，与 GitHub
+4. **检查更新**：`system/bin/sukisu/version`（打包时由 `[sukisu].nova` 写入）里的 SukiSU-Nova 版本，与 GitHub
    `SukiSU-Nova` 的 `releases/latest` 比对。联网后自动查一次，之后可用**检查更新**按钮重查；
    查到更新则显示新版本号与发布地址，否则显示「已是最新」。**查询到的新版本不能在线下载**——
    预烘焙镜像是设备原厂 `init_boot` 本地打补丁生成的，必须先重新构建再替换，故页面只提示版本，

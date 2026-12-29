@@ -49,6 +49,17 @@ pub enum Unwrap<'a, K: Decryptor> {
 /// What can undo an AES-GCM encryption bound to an application id. The key
 /// service on the phone is the one that can; naming it this way keeps the
 /// key handling testable away from a phone.
+pub fn strip_km_prefix(blob: &[u8]) -> Vec<u8> {
+    const MAGIC: &[u8] = b"pKMblob";
+    const PREFIX_LEN: usize = 8; //7-byte magic +1 flag byte
+    if blob.len() >= PREFIX_LEN && &blob[..MAGIC.len()] == MAGIC && (blob[MAGIC.len()] == 0 || blob[MAGIC.len()] == 1) {
+        blob[PREFIX_LEN..].to_vec()
+    } else {
+        blob.to_vec()
+    }
+}
+
+
 pub trait Decryptor {
     fn gcm_decrypt(&self, key_blob: &[u8], app_id: &[u8], nonce: &[u8], body: &[u8]) -> Result<Vec<u8>>;
 }
@@ -69,15 +80,29 @@ impl StoredKey {
         if version.trim() != VERSION {
             bail!("{} is written in layout {}, Skyward reads layout {VERSION}", dir.display(), version.trim());
         }
+        // Android writes this file when a password stretches the key
+        // wrapping; "nopassword" is what a hardware-held key with no
+        // credential has (the metadata and DE keys), and "none" is
+        // what this phone's vold writes for a CE key whose wrapping
+        // comes from the synthetic password rather than from a
+        // password typed at this directory. Either way nothing here
+        // stretches a credential: a real scrypt line is a password
+        // Skyward does not ask for at this layer.
         if dir.join(FN_STRETCHING).exists() {
-            bail!("{} was written by an Android too old for Skyward to read", dir.display());
+            let stretching = fs::read_to_string(dir.join(FN_STRETCHING)).with_context(|| format!("read {}", dir.join(FN_STRETCHING).display()))?;
+            let stretching = stretching.trim();
+            if stretching != "nopassword" && stretching != "none" {
+                bail!("{} is stretched with a password Skyward does not ask for", dir.display());
+            }
         }
         let secdiscardable_hash = match dir.join(FN_SECDISCARDABLE).exists() {
             true => hash_with_prefix(SECDISCARDABLE_PREFIX, &read(FN_SECDISCARDABLE)?),
             false => Vec::new(),
         };
+        // keystore2 prefixes blobs it stores with `pKMblob` + a flag byte;
+        // the keymaster HAL wants the raw blob without that 8-byte prefix.
         let key_blob = match dir.join(FN_KEY_BLOB).exists() {
-            true => Some(read(FN_KEY_BLOB)?),
+            true => Some(strip_km_prefix(&read(FN_KEY_BLOB)?)),
             false => None,
         };
         Ok(StoredKey { encrypted: read(FN_ENCRYPTED_KEY)?, key_blob, secdiscardable_hash })
@@ -227,7 +252,12 @@ mod tests {
         fs::write(dir.join(FN_VERSION), "1").unwrap();
         fs::write(dir.join(FN_ENCRYPTED_KEY), [0u8; 64]).unwrap();
         fs::write(dir.join(FN_STRETCHING), "scrypt 15 8 1").unwrap();
-        assert!(refusal(&dir).contains("too old"), "{}", refusal(&dir));
+        assert!(refusal(&dir).contains("password Skyward does not ask for"), "{}", refusal(&dir));
+        // A hardware-held key's stretching is "nopassword" (or "none" on
+        // some builds): that is the DE/metadata layout, not an old one.
+        fs::write(dir.join(FN_STRETCHING), "nopassword").unwrap();
+        fs::write(dir.join(FN_VERSION), "1").unwrap();
+        assert!(StoredKey::load(&dir).is_ok(), "nopassword is the current DE layout");
         fs::remove_file(dir.join(FN_STRETCHING)).unwrap();
         fs::write(dir.join(FN_VERSION), "2").unwrap();
         assert!(refusal(&dir).contains("layout 2"), "{}", refusal(&dir));

@@ -102,6 +102,70 @@ pub struct DeviceConfig {
     /// The stock build the recovery is made on.
     #[serde(default)]
     pub stock: Option<Stock>,
+    /// Root-management tools the packer embeds under `system/bin/`.
+    #[serde(default)]
+    pub tools: Option<Tools>,
+    /// SukiSU prebake at pack time (GKI + `init_boot` only).
+    #[serde(default)]
+    pub sukisu: Option<Sukisu>,
+}
+
+/// Root-management tools the packer embeds under `system/bin/`. The
+/// binaries live once under `tools/` (not per device); a device toml only
+/// says which ones to carry and may override a path. `false` leaves a
+/// tool out of the image.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub struct Tools {
+    /// Magisk stable boot-patch tools. Default `tools/magisk`.
+    #[serde(default)]
+    pub magisk: Option<ToolPath>,
+    /// Magisk Alpha boot-patch tools. Default `tools/magisk-alpha`.
+    #[serde(default)]
+    pub magisk_alpha: Option<ToolPath>,
+    /// Magisk runtime extras (busybox, magiskpolicy, …). Default
+    /// `tools/magisk-runtime`. Off unless asked for.
+    #[serde(default)]
+    pub magisk_runtime: Option<ToolPath>,
+}
+
+/// `true` = the default folder under `tools/`; `false` = do not carry;
+/// a string = that path from the repository root.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(untagged)]
+pub enum ToolPath {
+    Flag(bool),
+    Path(PathBuf),
+}
+
+impl ToolPath {
+    /// The folder to pack from, or `None` when the tool is off.
+    pub fn dir(&self, default: &str) -> Option<PathBuf> {
+        match self {
+            ToolPath::Flag(true) => Some(PathBuf::from(default)),
+            ToolPath::Flag(false) => None,
+            ToolPath::Path(p) => Some(p.clone()),
+        }
+    }
+}
+
+/// SukiSU at pack time: which stock image to embed and which kernel it is
+/// for. Absent from the toml → the image carries no SukiSU.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub struct Sukisu {
+    /// The phone's stock `init_boot` (GKI) or `boot` — the image SukiSU
+    /// patches and the recovery writes back on uninstall.
+    pub init_boot: PathBuf,
+    /// Where the kernel lives for the version check: on GKI the `boot`
+    /// image (init_boot has no kernel section). Defaults to `init_boot`
+    /// when it holds a kernel.
+    #[serde(default)]
+    pub kernel_image: Option<PathBuf>,
+    /// SukiSU-Nova version the prebaked image was built with, e.g. `v3.0.0`.
+    #[serde(default)]
+    pub nova: Option<String>,
+    /// Cache of already-prebaked images (`kernel.txt` must match).
+    #[serde(default)]
+    pub cache: Option<PathBuf>,
 }
 
 /// The stock build a recovery is made on: the phone maker's full update
@@ -124,6 +188,17 @@ pub struct Stock {
 pub struct Wlan {
     /// The driver's kernel modules; what they depend on loads first.
     pub modules: Vec<String>,
+    /// Modules to load before `pre_writes` and before the driver's own
+    /// modules, so a platform driver can finish enumerating a PCIe device
+    /// before the driver that uses it registers.
+    #[serde(default)]
+    pub pre_modules: Vec<String>,
+    /// What is written after the driver's dependencies are loaded but before
+    /// the driver itself is loaded, each value to its file. A platform
+    /// driver that brings up a PCIe device needs this to finish enumerating
+    /// the device before the driver that uses it can register.
+    #[serde(default)]
+    pub pre_writes: Vec<Write>,
     /// What is written once they are in, each value to its file, such as
     /// what tells a platform driver it may start the chip.
     #[serde(default)]
@@ -629,6 +704,10 @@ pub struct Service {
     /// names it: it keeps these alone, through its change of user.
     #[serde(default)]
     pub capabilities: Vec<String>,
+    /// Environment as `[[service]]` writes it: a list of `[NAME, VALUE]`
+    /// pairs, such as `LD_PRELOAD` for the installed system's libhidlbase.
+    #[serde(default)]
+    pub environment: Vec<Vec<String>>,
 }
 
 /// The kernel's capabilities, by the names init's capabilities lines give

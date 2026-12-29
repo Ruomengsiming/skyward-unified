@@ -461,7 +461,7 @@ no_address = "无法获取 IP 地址"
 
 [update.unanswered]
 login = "检查更新失败，当前 WLAN 需要先在网页上登录才能访问互联网，Skyward 无法打开网页登录。可以改用无需登录的网络，例如手机热点。"
-offline = "检查更新失败，当前 WLAN 无法访问互联网：{why}"
+offline = "检查更新失败，当前网络无法访问互联网：{why}"
 failed = "检查更新失败：{why}"
 
 [download.failed]

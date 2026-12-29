@@ -26,8 +26,8 @@
 
 ## 2. 工具从哪来
 
-Magisk 的工具不是本仓库构建的，而是从本仓库 `devices/xuanyuan/magisk/`（Stable）与
-`devices/xuanyuan/magisk-alpha/`（Alpha）两处读取，打包时整个放进 recovery ramdisk。每个目录含：
+Magisk 的工具不是本仓库构建的，而是从共用目录 `tools/magisk/`（Stable）与
+`tools/magisk-alpha/`（Alpha）读取（路径由 toml `[tools]` 指定），打包时整个放进 recovery ramdisk。每个目录含：
 
 | 文件 | 用途 | ramdisk 权限 |
 | --- | --- | --- |
@@ -130,7 +130,7 @@ SukiSU 已生效时，一键安装的滑钮**灰显**（`sukisu_in`），从界�
 ## 6. 尚未实现
 
 - **在线更新 Magisk 本体**：页面能查 channel 是否有更新，但"从 channel 下载新 build 并重新打补丁
-  `init_boot`"尚未做。目前的更新方式是重新构建/更新 `devices/xuanyuan/magisk/` 再走一键安装。
+  `init_boot`"尚未做。目前的更新方式是重新构建/更新 `tools/magisk/` 再走一键安装。
 
 页面行为已在真机上验证过（见 [verification.md](verification.md#5-真机验证build-5)），
 尚未核对的是 Magisk **在系统内**接管模块的完整表现（recovery 只写标记，真正生效在下次开机）。

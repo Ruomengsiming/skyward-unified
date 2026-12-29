@@ -143,10 +143,14 @@ impl Backlight {
 /// their factory tests drive the panel to, on the backlight's own scale:
 /// the 13 Ultra's panels give that level as well, and it comes to the same
 /// half of their range as the normal maximum they give.
-const NORMAL_MAX: [(&str, &str); 3] = [
+const NORMAL_MAX: [(&str, &str); 4] = [
     ("mi,normal-max-brightness-clone", "mi,max-brightness-clone"),
     ("mi,max-brightness-normal", "qcom,mdss-dsi-bl-max-level"),
     ("mi,mdss-dsi-fac-bl-max-level", "qcom,mdss-dsi-bl-max-level"),
+    // Panels that give only one level (MIX 4 among them) use the whole
+    // backlight range as the normal maximum: there is no HBM step above it
+    // for the slider to leave out.
+    ("qcom,mdss-dsi-bl-max-level", "qcom,mdss-dsi-bl-max-level"),
 ];
 
 /// The raw backlight level, out of `max`, at the panel's normal maximum.
@@ -174,11 +178,18 @@ fn normal_max(max: u32) -> Result<u32> {
         let cell: [u8; 4] = bytes.as_slice().try_into().map_err(|_| anyhow!("{} is not one cell", path.display()))?;
         Ok(u32::from_be_bytes(cell))
     };
-    let (normal, full) = NORMAL_MAX
-        .iter()
-        .find(|(normal, _)| node.join(normal).exists())
-        .with_context(|| format!("panel {name} gives its normal maximum as none of {NORMAL_MAX:?}"))?;
-    let (normal, full) = (cell(normal)?, cell(full)?);
+    let (normal, full) = match NORMAL_MAX.iter().find(|(normal, _)| node.join(normal).exists()) {
+        Some((normal, full)) => (cell(normal)?, cell(full)?),
+        // A panel that names no maximum of its own (MIX 4's k8 among them)
+        // has no HBM step for the slider to stop short of: the whole
+        // backlight range is the normal maximum.
+        None => {
+            skyward_sys::kmsg(&format!(
+                "panel {name} names no normal maximum; the whole backlight range is used"
+            ))?;
+            (max, max)
+        }
+    };
     ensure!(normal > 0 && normal <= full, "panel {name}: normal maximum {normal} out of {full}");
     Ok((f64::from(max) * f64::from(normal) / f64::from(full)).round() as u32)
 }
@@ -2651,6 +2662,12 @@ impl Pages<'_> {
             self.app.set_cellular_flow(Flow::default());
             return Ok(());
         }
+        // The radio comes up on its own so the signal can be measured while
+        // the data switch stays off; a session already holding the modem is
+        // left as it is.
+        if let Err(e) = cellular::ensure_radio() {
+            skyward_sys::kmsg(&format!("the radio did not come up for the signal: {e:#}"))?;
+        }
         let (up, interface, dns) = (view.connected, view.interface.clone(), view.dns.clone());
         let cards = view
             .cards
@@ -3408,10 +3425,12 @@ impl Pages<'_> {
                 let apn = (!self.app.state.apn_set.is_empty()).then(|| self.app.state.apn_set.clone());
                 let cell = self.app.state.cellular.as_ref();
                 let moved = cell.is_some_and(|c| (c.enabled || c.connected) && c.active_slot.is_some_and(|slot| slot != subscription));
+                // Off keeps the radio up so the signal still shows; on dials
+                // the call (moving cards first where one is already up).
                 let answer = match on {
                     true if moved => cellular::switch_card(subscription, chosen, apn),
                     true => cellular::start(subscription, chosen, apn),
-                    false => cellular::stop(),
+                    false => cellular::data(false),
                 };
                 self.app.cellular_told(answer.map_err(|e| format!("{e:#}")));
             }
