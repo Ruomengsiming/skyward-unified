@@ -417,21 +417,11 @@ impl App {
         Some(CellMark { level, receiving: flow.receiving, sending: flow.sending, flow: (carried > 0).then(|| fmt::speed(carried)) })
     }
 
-    /// Open the list of cards the row that names the one used offers.
-    pub fn choose_card(&mut self) {
-        self.state.cellular_choosing = true;
-        // The page draws the row held down while its list is open.
-        self.row_press = None;
-        self.row_art = None;
-        self.refresh();
-    }
-
     /// The card chosen for the call: a card the phone does not hold is not
     /// one to choose, and says so; any other is kept, and a call already
     /// asked for is dialled again on it. Returns what the runtime is asked
     /// for, which is nothing while no call was asked for.
     pub fn card_chosen(&mut self, slot: u8, now: u64) -> Vec<Effect> {
-        self.state.cellular_choosing = false;
         let l = self.state.lang;
         let Some(cell) = self.state.cellular.as_ref() else { return Vec::new() };
         if !cell.holds(slot) {
@@ -615,20 +605,16 @@ mod tests {
     }
 
     #[test]
-    fn the_card_the_call_goes_on_is_chosen_from_the_list_its_row_opens() {
+    fn the_card_the_call_goes_on_is_chosen_on_the_pill_the_page_shows() {
         let (f, i) = (fonts(), info());
         let mut app = App::new(Screen::Home, W, H, PPD);
         let mut view = snapshot(vec![card(1, "ready", 3), card(2, "ready", 3)], None);
         view.active_slot = Some(1);
         app.set_cellular(Some(Cellular::from_view(&view)));
         tap(&mut app, &f, &i, Action::Open(Screen::Cellular));
-        assert!(!app.frame(&f, &i).hits.iter().any(|h| h.action == Action::PickCard(2)), "the list is shut until its row is touched");
-        assert!(tap(&mut app, &f, &i, Action::ChooseCard).is_empty());
-        assert!(app.state.cellular_choosing, "the row opens the list of cards");
         let picks: Vec<Action> = app.frame(&f, &i).hits.iter().map(|h| h.action).filter(|a| matches!(a, Action::PickCard(_))).collect();
-        assert_eq!(picks, vec![Action::PickCard(1), Action::PickCard(2)], "each card the modem has");
+        assert_eq!(picks.len(), 4, "each card is chosen on its tile and on its segment");
         assert_eq!(tap(&mut app, &f, &i, Action::PickCard(2)), vec![Effect::Cellular(true)], "a call asked for is dialled again on the card chosen");
-        assert!(!app.state.cellular_choosing, "the list closes on the card chosen");
         assert_eq!(app.state.cellular_card(), (2, CardChoice::Chosen));
     }
 

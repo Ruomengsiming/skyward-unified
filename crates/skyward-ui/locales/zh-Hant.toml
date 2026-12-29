@@ -1614,12 +1614,7 @@ china_unicom = "中國聯通"
 # the PIN a card waits for and of the APN a call is dialled on.
 [cellular]
 note = "關閉後資料連線會結束，數據機仍保持開啟。"
-state = "狀態"
-carrier = "電信業者"
-signal = "訊號"
-technology = "網路"
 card = "卡 {n}"
-active = "使用中"
 used_card = "使用的卡"
 slot_chosen = "已選擇"
 slot_auto_last = "自動：上次連線成功的卡"

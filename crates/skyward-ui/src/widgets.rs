@@ -3153,6 +3153,96 @@ fn system_card(c: &mut Canvas, t: &Theme, f: &Fonts, r: Rect, card: &SystemCard)
     }
 }
 
+/// One card in the two the mobile data page opens on: the slot it is in,
+/// what the user knows it by, how it stands, the signal it has and whether
+/// the call rides on it.
+pub struct SimTile<'a> {
+    pub slot: u8,
+    pub name: &'a str,
+    pub state: &'a str,
+    pub fan: Option<u8>,
+    pub used: bool,
+}
+
+/// The two cards side by side under the page's title, laid out as the stock
+/// mobile network page opens on them: the slot in a badge at the top, the
+/// name under it and how the card stands at the foot. The badge of the card
+/// the call rides on wears the accent.
+pub fn sim_tiles(c: &mut Canvas, t: &Theme, f: &Fonts, top: f32, tiles: &[SimTile]) -> Block {
+    let m = &t.m;
+    let full = m.w as f32 - m.margin * 2.0;
+    let w = (full - m.card_gap) / 2.0;
+    let h = m.dp(116.0);
+    let mut rows = Vec::new();
+    let mut x = m.margin;
+    for tile in tiles.iter().take(2) {
+        let r = Rect::new(x, top, w, h);
+        sim_tile(c, t, f, r, tile);
+        rows.push(r);
+        x += w + m.card_gap;
+    }
+    Block { bottom: top + h, rows }
+}
+
+fn sim_tile(c: &mut Canvas, t: &Theme, f: &Fonts, r: Rect, tile: &SimTile) {
+    let m = &t.m;
+    c.fill_round_rect(r.x, r.y, r.w, r.h, m.dp(24.0), t.pal.card);
+    let (x, room) = (r.x + m.inner, r.w - m.inner * 2.0);
+    let side = m.dp(30.0);
+    let badge_y = r.y + m.dp(15.0);
+    let shape = if tile.used { t.pal.accent } else { t.pal.avatar };
+    let glyph = if tile.used { Rgba::rgb(255, 255, 255) } else { t.pal.avatar_glyph };
+    c.fill_round_rect(x, badge_y, side, side, m.dp(9.0), shape);
+    c.text_center(&f.badge, &tile.slot.to_string(), x + side / 2.0, badge_y + side / 2.0, m.badge_px, glyph);
+    let mut y = badge_y + side + m.dp(11.0);
+    let name_px = m.dp(21.0);
+    let (name_top, name_bottom) = f.title.ink(name_px);
+    let _ = name_top;
+    c.text_top(&f.title, tile.name, x, y, name_px, t.pal.text, Some(room));
+    y += name_bottom - name_top + m.dp(5.0);
+    c.text_top(&f.body, tile.state, x, y, m.sub_px, t.pal.subtitle, Some(room));
+    if let Some(level) = tile.fan {
+        wlan_fan(c, r.x + r.w - m.inner - m.dp(8.0), r.y + r.h - m.inner - m.dp(7.0), m.dp(10.0), level, t.pal.accent, t.pal.chevron);
+    }
+}
+
+/// The label and the pill under it that names one of a few choices, laid
+/// out as the stock mobile network page picks the data card: a card of its
+/// own, the label at its top and the track under it, the chosen segment
+/// filled as the cards are and the others said in the softer ink. The rows
+/// are each segment's own place, in the order the options are in.
+pub fn segmented(c: &mut Canvas, t: &Theme, f: &Fonts, top: f32, label: &str, options: &[&str], chosen: usize) -> Block {
+    let m = &t.m;
+    let x = m.margin;
+    let w = m.w as f32 - m.margin * 2.0;
+    let pad = m.inner;
+    let track_h = m.dp(46.0);
+    let (label_top, label_bottom) = f.heading.ink(m.row_title_px);
+    let _ = label_top;
+    let label_h = label_bottom - label_top;
+    let h = pad + label_h + m.dp(11.0) + track_h + pad;
+    c.fill_round_rect(x, top, w, h, m.card_radius, t.pal.card);
+    c.text_top(&f.heading, label, x + pad, top + pad, m.row_title_px, t.pal.text, Some(w - pad * 2.0));
+    let ty = top + pad + label_h + m.dp(11.0);
+    let (tx, tw) = (x + pad, w - pad * 2.0);
+    c.fill_round_rect(tx, ty, tw, track_h, track_h / 2.0, t.pal.track);
+    let n = options.len().max(1) as f32;
+    let seg_w = tw / n;
+    let mut rows = Vec::new();
+    for (i, option) in options.iter().enumerate() {
+        let sx = tx + seg_w * i as f32;
+        let on = i == chosen;
+        if on {
+            let bend = (track_h - 6.0) / 2.0;
+            c.fill_round_rect(sx + 3.0, ty + 3.0, seg_w - 6.0, track_h - 6.0, bend, t.pal.card);
+        }
+        let ink = if on { t.pal.text } else { t.pal.subtitle };
+        c.text_center_in(&f.heading, option, sx + seg_w / 2.0, ty + track_h / 2.0, m.row_title_px, ink, seg_w - m.dp(8.0));
+        rows.push(Rect::new(sx, ty, seg_w, track_h));
+    }
+    Block { bottom: top + h, rows }
+}
+
 /// The check of a choice centred on (`cx`, `cy`): an accent disc with a
 /// white tick on the one chosen, an empty ring on the others.
 pub fn check_circle(c: &mut Canvas, t: &Theme, cx: f32, cy: f32, on: bool) {

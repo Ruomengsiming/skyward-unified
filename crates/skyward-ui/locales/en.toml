@@ -1873,12 +1873,7 @@ china_unicom = "China Unicom"
 # the PIN a card waits for and of the APN a call is dialled on.
 [cellular]
 note = "Turning this off ends the data call. The modem itself stays on."
-state = "Status"
-carrier = "Carrier"
-signal = "Signal"
-technology = "Network"
 card = "SIM {n}"
-active = "In use"
 used_card = "Card in use"
 slot_chosen = "Chosen by you"
 slot_auto_last = "Automatic: the card the call was last up on"

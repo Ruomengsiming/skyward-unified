@@ -3481,62 +3481,63 @@ pub fn cellular(cx: &Ctx) -> Frame {
         widgets::footnote(&mut c, t, f, top, &said);
         return Frame::new(t, c, out, title, top);
     }
-    let switch = widgets::list(&mut c, t, f, top, &[Row::new(title).trail(Trail::Switch(cell.enabled))]);
+    // The cards the phone holds, side by side under the title: what each is
+    // known by and how it stands, the one the call rides on wearing the
+    // accent in its badge.
+    let names: Vec<String> = cell
+        .sims
+        .iter()
+        .map(|sim| sim.carrier(l).unwrap_or_else(|| texts::cellular::card(l, u64::from(sim.slot))))
+        .collect();
+    let standings: Vec<String> = cell
+        .sims
+        .iter()
+        .map(|sim| sim.standing(l).map_or_else(|| sim.state.clone(), str::to_string))
+        .collect();
+    let (used, _) = s.cellular_card();
+    let tiles: Vec<widgets::SimTile> = cell
+        .sims
+        .iter()
+        .zip(&names)
+        .zip(&standings)
+        .map(|((sim, name), standing)| widgets::SimTile {
+            slot: sim.slot,
+            name,
+            state: standing,
+            fan: sim.fan(),
+            used: sim.slot == used,
+        })
+        .collect();
+    let picks: Vec<Action> = cell.sims.iter().map(|sim| Action::PickCard(sim.slot)).collect();
+    let cards = widgets::sim_tiles(&mut c, t, f, top, &tiles);
+    out.extend(hits(&cards.rows, &picks));
+    // The card the data call goes on, on a pill of the page rather than in a
+    // list a row opens: each segment is a card the modem has, and choosing
+    // one puts the call on it.
+    let slots: Vec<String> = cell.sims.iter().map(|sim| texts::cellular::card(l, u64::from(sim.slot))).collect();
+    let options: Vec<&str> = slots.iter().map(String::as_str).collect();
+    let chosen = cell.sims.iter().position(|sim| sim.slot == used).unwrap_or(0);
+    let named = widgets::segmented(&mut c, t, f, cards.bottom + t.m.card_gap, l.pick(texts::cellular::USED_CARD), &options, chosen);
+    out.extend(hits(&named.rows, &picks));
+    // The switch, and under its words what turning it off ends.
+    let switch = widgets::list(
+        &mut c,
+        t,
+        f,
+        named.bottom + t.m.card_gap,
+        &[Row::new(title).subtitle(l.pick(texts::cellular::NOTE)).trail(Trail::Switch(cell.enabled))],
+    );
     out.extend(hits(&switch.rows, &[Action::Toggle(Switch::Cellular)]));
-    let mut y = widgets::footnote(&mut c, t, f, switch.bottom, l.pick(texts::cellular::NOTE));
     // How the connection stands, in the pages' words, and what the runtime
     // last said where that is a reason.
     let standing = cell.standing(l).map_or_else(|| cell.state.clone(), str::to_string);
-    y = widgets::footnote(&mut c, t, f, y, &standing);
+    let mut y = widgets::footnote(&mut c, t, f, switch.bottom, &standing);
     if cell.complains() {
         y = widgets::footnote(&mut c, t, f, y, &cell.message);
     }
     if let Some(reply) = &s.cellular_reply {
         y = widgets::footnote(&mut c, t, f, y, reply);
     }
-    // Each card: what state it is in, the network it is of, the signal it has
-    // and the tries its PIN has left, and which card the call is on.
-    for sim in &cell.sims {
-        let mut label = texts::cellular::card(l, u64::from(sim.slot));
-        if cell.active_slot == Some(sim.slot) {
-            label = format!("{label} · {}", l.pick(texts::cellular::ACTIVE));
-        }
-        y = widgets::section(&mut c, t, f, y, &label);
-        let standing = sim.standing(l).map_or_else(|| sim.state.clone(), str::to_string);
-        let mut rows = vec![Row::new(l.pick(texts::cellular::STATE)).trail(Trail::Value(&standing))];
-        let carrier = sim.carrier(l);
-        if let Some(carrier) = &carrier {
-            rows.push(Row::new(l.pick(texts::cellular::CARRIER)).trail(Trail::Value(carrier)));
-        }
-        let signal = sim.dbm.map(|dbm| format!("{dbm} dBm"));
-        if let (Some(level), Some(dbm)) = (sim.fan(), &signal) {
-            rows.push(Row::new(l.pick(texts::cellular::SIGNAL)).fan(level).trail(Trail::Value(dbm)));
-        }
-        if !sim.technology.is_empty() {
-            rows.push(Row::new(l.pick(texts::cellular::TECHNOLOGY)).trail(Trail::Value(&sim.technology)));
-        }
-        let attempts = sim.retries.map(|left| texts::cellular::pin_retries(l, u64::from(left)));
-        if let Some(attempts) = &attempts {
-            rows.push(Row::new(attempts).trail(Trail::None));
-        }
-        let list = widgets::list(&mut c, t, f, y, &rows);
-        y = list.bottom;
-    }
-    // The card the call goes on, and the rule that picked it where it is not
-    // the user's own choice: touching it opens the list of cards over its
-    // row, as a network added by hand opens its protections.
-    let (slot, choice) = s.cellular_card();
-    let name = texts::cellular::card(l, u64::from(slot));
-    let mut row = Row::new(l.pick(texts::cellular::USED_CARD)).trail(Trail::Choice(&name));
-    if let Some(origin) = choice.said(l) {
-        row = row.subtitle(origin);
-    }
-    // Held down while its list is open, as the stock row stays.
-    let tone = if s.cellular_choosing { Tone::page(&t.pressed()) } else { Tone::page(t) };
-    let used = widgets::list_toned(&mut c, t, f, y + t.m.card_gap, &[row], &tone);
-    out.extend(hits(&used.rows, &[Action::ChooseCard]));
-    let used_row = used.rows[0];
-    y = used.bottom;
     // The PIN a card waits for is typed on a page of its own, with the tries
     // it has left under its row; a card that wants its PUK or that is blocked
     // is said rather than answered.
@@ -3583,23 +3584,7 @@ pub fn cellular(cx: &Ctx) -> Frame {
         }
         y = widgets::detail_grid(&mut c, t, f, y, &items);
     }
-    if !s.cellular_choosing {
-        return Frame::new(t, fit(c, t, y), out, title, top);
-    }
-    // A touch anywhere off the list closes it. The list is the cards the
-    // modem has, the one the call goes on ticked: a slot no card answered in
-    // is not one to put a call on, and choosing it says so.
-    out.clear();
-    out.push(Hit { rect: Rect::new(0.0, 0.0, t.m.w as f32, t.m.h as f32), action: Action::CloseChoices });
-    let slots: Vec<u8> = cell.sims.iter().map(|sim| sim.slot).collect();
-    let names: Vec<String> = slots.iter().map(|&n| texts::cellular::card(l, u64::from(n))).collect();
-    let names: Vec<&str> = names.iter().map(String::as_str).collect();
-    let chosen = slots.iter().position(|&n| n == slot);
-    let held = slots.iter().position(|&n| s.held.contains(&Action::PickCard(n)));
-    let list = widgets::choices(&mut c, t, f, used_row, &names, chosen, held);
-    let picks: Vec<Action> = slots.iter().map(|&n| Action::PickCard(n)).collect();
-    out.extend(hits(&list, &picks));
-    Frame::new(t, c, out, title, top)
+    Frame::new(t, fit(c, t, y), out, title, top)
 }
 
 /// The PIN the card in `s.pin_slot` waits for, typed on the screen's keyboard,

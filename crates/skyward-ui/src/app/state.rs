@@ -290,8 +290,6 @@ pub struct State {
     /// starts; none until one is chosen, when the card the call was last up
     /// on is the one it goes on.
     pub cellular_slot: Option<u8>,
-    /// The list of cards the row that names the one used opens is open.
-    pub cellular_choosing: bool,
     /// How mobile data's bytes went between the last two readings of its
     /// interface's counters.
     pub cellular_flow: Flow,
@@ -422,7 +420,6 @@ impl Default for State {
             cellular: None,
             cellular_on: false,
             cellular_slot: None,
-            cellular_choosing: false,
             cellular_flow: Flow::default(),
             cellular_reply: None,
             pin_digits: Line::default(),

@@ -257,6 +257,47 @@ fn main() -> Result<()> {
         println!("wrote {}", path.display());
     }
 
+    // The mobile data page as a phone with two cards shows it: the call up
+    // on the second, the first ready beside it.
+    {
+        use skyward_ui::app::{CardView, Cellular, Snapshot};
+        let view = Snapshot {
+            available: true,
+            enabled: true,
+            connected: true,
+            state: "connected".into(),
+            active_slot: Some(2),
+            apn: "ctnet".into(),
+            effective_apn: "ctnet".into(),
+            address: Some("100.172.174.160".into()),
+            interface: Some("rmnet_skyward".into()),
+            cards: vec![
+                CardView { slot: 1, subscription: 1, state: "ready".into(), retries: Some(3), plmn: Some("46001".into()), ..CardView::default() },
+                CardView {
+                    slot: 2,
+                    subscription: 2,
+                    state: "ready".into(),
+                    retries: Some(3),
+                    plmn: Some("46011".into()),
+                    dbm: Some(-80),
+                    bars: Some(3),
+                    technology: "LTE".into(),
+                    ..CardView::default()
+                },
+            ],
+            pin_needed: None,
+            ..Snapshot::default()
+        };
+        for (name, dark) in [("15-cellular-light", false), ("16-cellular-dark", true)] {
+            let mut app = opened(Screen::Cellular, w, h, ppd);
+            app.state.dark = dark;
+            app.state.cellular = Some(Cellular::from_view(&view));
+            let path = out.join(format!("{name}.png"));
+            write_png(&path, &whole_page(&mut app, &fonts, &info))?;
+            println!("wrote {}", path.display());
+        }
+    }
+
     // The sideload page through an install, as the installer tells it.
     let recovery = ImageKind::Boot { kernel: false, ramdisk: Ramdisk::Recovery };
     let candidate = |name: &str, place, capacity: u64, needs: u64, likely: bool| FlashCandidate {
@@ -2464,6 +2505,9 @@ fn whole_page(app: &mut App, f: &Fonts, info: &DeviceInfo) -> Canvas {
     let mut c = Canvas::new(frame.canvas.w, frame.height(&t) as u32);
     c.clear(frame.bg);
     c.put(&frame.canvas, 0);
+    // The large title the interactive draw fades in over the page's top: a
+    // long screenshot shows it at rest above the first card.
+    widgets::big_title(&t, f, &frame.title).draw(&mut c, 0.0, 0.0, t.pal.text, 1.0);
     if let Some(fold) = &frame.fold {
         fold.draw(&mut c, &t, &widgets::search_words(&t, f, fold.bar, fold.hint), 0.0);
     }

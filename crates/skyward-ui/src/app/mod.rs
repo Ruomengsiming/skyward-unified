@@ -476,10 +476,7 @@ pub enum Action {
     OpenPin(u8),
     /// Open the page the APN is typed on.
     OpenApn,
-    /// Open the list of cards the data call can go on, over the row that
-    /// names the one it goes on now.
-    ChooseCard,
-    /// Put the data call on the card in this slot, and close the list.
+    /// Put the data call on the card in this slot.
     PickCard(u8),
     /// Type into this field of the page that adds a network.
     TypeInto(Field),
