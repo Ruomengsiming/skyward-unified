@@ -4,11 +4,12 @@
 
 [English](README.md) | 简体中文
 
-> **本仓库把 Skyward 适配到小米 15 Ultra（`xuanyuan`），并内置 Magisk 与 SukiSU。**
-> recovery 里带两份 Magisk（Stable 与 Alpha），并有一个 **Magisk** 页面：一键给手机的 `init_boot`
-> 镜像打补丁、查 Magisk 官方 channel 有没有更新、并开关 Magisk 管理的模块；另有 **SukiSU**
-> 页面，把预烘焙好的 `init_boot` 写回分区，且只在设备内核精确匹配时才刷。文档索引见
-> [docs/INDEX.md](docs/INDEX.md)。
+> **本仓库是 Skyward 蜂窝适配的合并线：把 `skyward-xuanyuan`（小米 15 Ultra / SM8750）与
+> `skyward-odin`（MIX 4 / SM8350）两条纯 Rust 蜂窝路线收敛成一套通用实现。**
+> 基底功能（双系统、安装、备份、Magisk 与 SukiSU 页面等）继承自 xuanyuan；
+> 蜂窝部分新增双启动策略配置、状态双框架读取与重排后的移动数据页面。
+> 合并进度、真机结论与待办见 [docs/cellular-unify-handoff.md](docs/cellular-unify-handoff.md)，
+> 基底文档索引见 [docs/INDEX.md](docs/INDEX.md)。
 
 Skyward 是使用 Rust 编写的 recovery，从零开始编写。
 
@@ -44,11 +45,14 @@ Skyward 是使用 Rust 编写的 recovery，从零开始编写。
 
 ![第二张卡上的数据呼叫](docs/screenshots/cellular-connected.png)
 
-recovery 自己拉起调制解调器、注册网络并拨通数据呼叫，不需要系统。两张卡分别
-显示各自的状态、PIN 尝试次数、运营商与信号，可以选择由哪张卡承载呼叫；要求 PIN
-的卡会打开掩码键盘页。呼叫建立后，状态栏在 WLAN 标记旁显示信号格与数据速率；
-检查更新等需要连服务器的页面会把它当作 WLAN 一样使用。下行、上行与所需的固件
-处理写在 [docs/cellular-conclusion.md](docs/cellular-conclusion.md)。
+recovery 自己拉起调制解调器、注册网络并拨通数据呼叫，不需要系统。启动方式由 `[modem]` 配置二选一，两条都在真机上各自验证过：
+
+- **remoteproc 策略**：挂载固件分区、把镜像暂存进 loader 的搜索路径后写 sysfs 启动子系统。xuanyuan（SM8750）走这条，冷启动（fastboot 直接进 recovery）也能注册并拨通，结论见 [docs/cellular-conclusion.md](docs/cellular-conclusion.md)。
+- **hold-fd 策略**：把 IPA 与 modem 的平台设备按序重探测，然后持住 `/dev/subsys_modem` 让子系统保持在线——不需要自研内核模块。odin（SM8350）走这条，2026-12-29 真机 A5 验证 5/5，路线见 skyward-odin 的 `docs/CELLULAR_ROUTE.md`。
+
+子系统的状态读取自动适配两种内核框架（新内核的 `/sys/class/remoteproc` 或老内核的 `/sys/bus/msm_subsys`）。移动数据页面按 MIUI「移动网络」的排布重做：两张 SIM 卡并排显示卡号徽章、运营商、状态与信号，使用中的卡徽章穿主题强调色；「使用的卡」是分段选择器，点哪段就把呼叫切到哪张卡；「移动数据」是带说明副行的开关行；浅色与深色随主题自动切换，没有硬编码颜色。运营商名来自 modem 上报的驻网 PLMN 与内置译名表（`46011`→中国电信等），不是读卡里的自报名。
+
+**合并线状态**：以上策略、页面与测试（547 个 UI 测试、38 个配置测试）已在代码中完成，**合并分支本身尚未在真机回归**；两个原仓库各自验证过的结论仍然有效。
 
 ### 在线更新
 
@@ -102,12 +106,16 @@ recovery 自己拉起调制解调器、注册网络并拨通数据呼叫，不�
 
 ## 支持的机型
 
+下表是基底（xuanyuan 一线）在真机上验证过的机型与系统版本。
+
 | 机型 | 代号 | 测试的系统版本 |
 | --- | --- | --- |
 | 小米 17 Ultra | `nezha` | OS4.0.4.0.XPACNXM（Android 17） |
 | 小米 13 Ultra | `ishtar` | OS3.0.308.0.WMACNXM（Android 16） |
 | REDMI K60 Pro | `socrates` | OS4.0.0.24.XMKCNXM（Android 17） |
 | 小米 15 Pro | `haotian` | OS3.0.309.0.WOBCNXM（Android 16） |
+
+蜂窝数据目前只为两个机型配置了 `[modem]` 段（见 `devices/`）：`xuanyuan`（remoteproc 策略）与 `odin`（hold-fd 策略）。其余机型的蜂窝页会显示无 modem；启动代码是数据驱动的，给新机型补一个 `[modem]` 实例即可接入。
 
 ### 🚧 施工中
 
@@ -134,13 +142,16 @@ recovery 自己拉起调制解调器、注册网络并拨通数据呼叫，不�
 | 🚧 REDMI K100 Pro | `athens` | OS4.0.4.0.XPICNXM（Android 17） |
 | 🚧 REDMI K100 Pro Max | `songyuan` | OS4.0.4.0.XGNCNXM（Android 17） |
 
+MIX 4（`odin`）作为合并线的第二机型：基础 recovery 功能继承基底，蜂窝按 hold-fd 策略配置（`devices/odin.toml`），该策略已在真机验证；整机其余部分的验证状态以 skyward-odin 仓库的文档为准。
+
 ## 安装 Skyward
 
-Skyward 需要已解锁的 bootloader。从 [Releases](https://github.com/kirklin/skyward/releases) 下载对应机型的 zip，每个文件都标有机型和代号，例如 Xiaomi 17 Ultra (nezha)。使用 `SHA256SUMS` 核对并解压之后，在手机处于 fastboot 模式的时候，把其中的镜像刷入当前运行槽位的 recovery 分区：
+**本仓库尚未发布构建产物**，请按下文的[构建](#构建)一节从源码构建镜像。Skyward 需要已解锁的 bootloader。
+
+构建出镜像之后，在手机处于 fastboot 模式的时候刷入当前运行槽位的 recovery 分区：
 
 ```sh
-unzip skyward-v0.6.1-nezha-OS4.0.4.0.XPACNXM.zip
-fastboot flash recovery skyward-v0.6.1-nezha-OS4.0.4.0.XPACNXM.img
+fastboot flash recovery skyward.img
 fastboot reboot recovery
 ```
 

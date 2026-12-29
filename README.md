@@ -4,12 +4,15 @@
 
 English | [简体中文](README.zh-CN.md)
 
-> **This repository adapts Skyward to the Xiaomi 15 Ultra (`xuanyuan`) and bundles Magisk and SukiSU.**
-> Its recovery carries Magisk in two channels (Stable and Alpha), and a **Magisk** page that
-> patches the phone's `init_boot` image in one tap, checks Magisk's channel for a newer build
-> and switches the modules Magisk manages; a **SukiSU** page flashes the pre-baked `init_boot`
-> into place, only when the phone's kernel is exactly the build the image is for. Start at
-> [docs/INDEX.md](docs/INDEX.md).
+> **This repository is the merge line for Skyward's cellular adaptation: it brings
+> `skyward-xuanyuan` (Xiaomi 15 Ultra / SM8750) and `skyward-odin` (MIX 4 / SM8350) —
+> two pure-Rust cellular routes — into one implementation.**
+> The base features (dual boot, installing, backup, the Magisk and SukiSU pages and so on)
+> come from xuanyuan; the cellular work adds a configuration schema with two modem
+> bring-up strategies, state reading that fits both kernel frameworks, and a redrawn
+> mobile data page. Merge progress, device findings and what is left are in
+> [docs/cellular-unify-handoff.md](docs/cellular-unify-handoff.md); the base documentation
+> index is [docs/INDEX.md](docs/INDEX.md).
 
 Skyward is a recovery written in Rust, from scratch.
 
@@ -63,13 +66,30 @@ waits to be merged, super and the logical partitions in it are not flashed.
 ![A data call on the second SIM card](docs/screenshots/cellular-connected.png)
 
 The recovery brings the modem up by itself, registers on the network and dials the
-data call, with no system needed. Both SIM cards are shown, each with its own
-state, PIN attempts, operator and signal; the card the call rides on can be
-chosen, and a card that asks for its PIN opens a masked keypad page. While the
-call is up the status bar shows the signal and the data rate beside the WLAN
-mark, and the pages that reach a server — the update check among them — use it
-as they use a WLAN. The downlink, the uplink and the firmware handling it needs
-are written down in [docs/cellular-conclusion.md](docs/cellular-conclusion.md).
+data call, with no system needed. How the modem is started is picked by the
+`[modem]` configuration, and both routes are verified on their own device:
+
+- **Remoteproc**: mount the firmware partition, stage the images where the loader
+  searches and start the subsystem through sysfs. xuanyuan (SM8750) runs this way —
+  a cold boot straight into recovery registers and dials; the findings are in
+  [docs/cellular-conclusion.md](docs/cellular-conclusion.md).
+- **Hold-fd**: re-probe the IPA and modem platform devices in order, then hold
+  `/dev/subsys_modem` open to keep the subsystem online — with no kernel module of
+  our own. odin (SM8350) runs this way, verified on device 2026-12-29 (A5, 5/5);
+  the route is in skyward-odin's `docs/CELLULAR_ROUTE.md`.
+
+The subsystem's state is read from whichever framework the kernel has — the
+remoteproc class or the older msm_subsys bus. The mobile data page is laid out as
+the stock mobile network page is: the two SIM cards side by side with a slot badge,
+carrier, state and signal (the card the call rides on wears the accent), a segmented
+pill that names the card the call goes on, and the switch with its words under it;
+light and dark follow the theme, with no colour hardcoded. The carrier's name comes
+from the serving network's PLMN as the modem reports it and a built-in table
+(`46011` for China Telecom and so on), not from the card's own name.
+
+**Merge state**: the strategies, the page and their tests (547 UI tests, 38 config
+tests) are in the code; **the merged branch itself has not been run on a phone yet**.
+The conclusions each original repository verified still hold.
 
 ### Online updates
 
@@ -126,12 +146,20 @@ are written down in [docs/cellular-conclusion.md](docs/cellular-conclusion.md).
 
 ## Supported devices
 
+The table below is what the base (the xuanyuan line) has been verified on, with
+the system versions it was tested against.
+
 | Device | Codename | Tested system version |
 | --- | --- | --- |
 | Xiaomi 17 Ultra | `nezha` | OS4.0.4.0.XPACNXM (Android 17) |
 | Xiaomi 13 Ultra | `ishtar` | OS3.0.308.0.WMACNXM (Android 16) |
 | REDMI K60 Pro | `socrates` | OS4.0.0.24.XMKCNXM (Android 17) |
 | Xiaomi 15 Pro | `haotian` | OS3.0.309.0.WOBCNXM (Android 16) |
+
+Mobile data is configured for two devices so far (see `devices/`): `xuanyuan`
+(remoteproc strategy) and `odin` (hold-fd strategy). On any other device the
+mobile data page says there is no modem; the bring-up code is driven by the
+configuration, so a new `[modem]` instance is all a new phone needs.
 
 ### 🚧 Under construction
 
@@ -163,17 +191,21 @@ not been verified.
 | 🚧 REDMI K100 Pro | `athens` | OS4.0.4.0.XPICNXM (Android 17) |
 | 🚧 REDMI K100 Pro Max | `songyuan` | OS4.0.4.0.XGNCNXM (Android 17) |
 
+MIX 4 (`odin`) is the merge line's second phone: the base recovery features come
+from the base, and cellular runs on the hold-fd strategy (`devices/odin.toml`),
+verified on device; the rest of the phone's state is as skyward-odin's own
+documents record it.
+
 ## Installing Skyward
 
-Skyward needs an unlocked bootloader. Download the zip for your phone from
-[Releases](https://github.com/kirklin/skyward/releases), where each shows as the
-phone's model and codename, such as Xiaomi 17 Ultra (nezha). Check it against
-`SHA256SUMS`, unzip it, and flash the image inside to the recovery partition of
-the slot the phone runs from, with the phone in fastboot mode:
+**This repository publishes no build artifacts yet** — build from source as in
+the [Building](#building) section below. Skyward needs an unlocked bootloader.
+
+With an image built, flash it to the recovery partition of the slot the phone
+runs from, with the phone in fastboot mode:
 
 ```sh
-unzip skyward-v0.6.1-nezha-OS4.0.4.0.XPACNXM.zip
-fastboot flash recovery skyward-v0.6.1-nezha-OS4.0.4.0.XPACNXM.img
+fastboot flash recovery skyward.img
 fastboot reboot recovery
 ```
 
