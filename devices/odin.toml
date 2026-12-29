@@ -1,0 +1,348 @@
+[device]
+codename = "odin"
+brand = "Xiaomi"
+model = "Xiaomi MIX 4"
+ab = true
+soc = { hans = "第三代骁龙®8移动平台", hant = "Snapdragon® 888+ 行動平台", en = "Snapdragon® 888+ Mobile Platform" }
+os_version_prop = "ro.mi.os.version.incremental"
+
+[display]
+width = 1080
+height = 2400
+density = 440
+diagonal = 6.67
+
+[modules]
+# There is no vendor_boot and no vendor_dlkm here; the phone keeps its
+# modules on the vendor partition alone.
+sources = ["vendor"]
+# The touchscreen: Synaptics FTS over SPI, behind Xiaomi's touch layer.
+# Each is read into memory from vendor's modules.dep, so its dependencies,
+# xiaomi_touch and msm_drm, come in first. The rmnet modules carry the
+# cellular data path; they must be in before the IPA is re-probed, so that
+# rmnet_ipa3 can make the interfaces when it comes up.
+load = ["fts_touch_spi_k8", "xiaomi_touch", "qti_battery_charger_main_k8",
+        "rmnet_ctl", "rmnet_core", "rmnet_shs", "rmnet_offload"]
+
+# What the phone's own touch init hands to the system user: the touch
+# layer's nodes and its switches, which nothing in a recovery opens as that
+# user. They are made as the touch modules load.
+[[owners]]
+user = "system"
+group = "system"
+mode = 0o664
+paths = [
+    "/dev/xiaomi-touch",
+    "/sys/class/touch/touch_dev/clicktouch_raw",
+    "/sys/class/touch/touch_dev/enable_touch_delta",
+    "/sys/class/touch/touch_dev/enable_touch_raw",
+    "/sys/class/touch/touch_dev/fod_press_status",
+    "/sys/class/touch/touch_dev/palm_sensor",
+    "/sys/class/touch/touch_dev/prox_sensor",
+    "/sys/class/touch/touch_dev/resolution_factor",
+    "/sys/class/touch/touch_dev/suspend_state",
+    "/sys/class/touch/touch_dev/touch_thp_cmd",
+    "/sys/class/touch/touch_dev/touch_thp_downthd",
+    "/sys/class/touch/touch_dev/touch_thp_dump",
+    "/sys/class/touch/touch_dev/touch_thp_islandthd",
+    "/sys/class/touch/touch_dev/touch_thp_movethd",
+    "/sys/class/touch/touch_dev/touch_thp_noisefilter",
+    "/sys/class/touch/touch_dev/touch_thp_rx_num",
+    "/sys/class/touch/touch_dev/touch_thp_smooth",
+    "/sys/class/touch/touch_dev/touch_thp_tx_num",
+    "/sys/class/touch/touch_dev/touch_thp_upthd",
+    "/sys/class/touch/touch_dev/touch_thp_x_resolution",
+    "/sys/class/touch/touch_dev/touch_thp_y_resolution",
+    "/sys/class/touch/touch_dev/update_rawdata",
+    "/proc/tp_selftest",
+    "/proc/tp_fw_version",
+    "/proc/tp_lockdown_info",
+]
+
+# Let the CPUs use their normal governor while recovery is running.
+[[service]]
+path = "/vendor/bin/sh"
+args = ["/vendor/bin/init.kernel.post_boot.sh"]
+libraries = ["/system/lib64", "/vendor/lib64"]
+oneshot = true
+user = "root"
+groups = ["root", "system", "wakelock", "graphics"]
+
+# Libraries the phone's own wpa_supplicant needs that the recovery's own
+# library folder lacks. These are copied there before the WLAN is brought up.
+# Libraries the recovery's own folder lacks that are safe to place
+# beside its own. The keymaster/QSEE chain is NOT listed: those are
+# loaded only through each service's LD_LIBRARY_PATH (see [[service]]
+# below) so a coherent installed-system set is used, never mixed with
+# the recovery's older libhidlbase (which lacks Parcel::markSensitive).
+[libraries]
+paths = [
+    "/mnt/system/system/lib64/libnl.so",
+    "/mnt/system/system/lib64/libvndksupport.so",
+    "/mnt/system/system/lib64/libvintf.so",
+    "/mnt/system/system/lib64/android.hidl.token@1.0.so",
+    "/mnt/system/system/lib64/android.hardware.confirmationui@1.0.so",
+    "/mnt/system/system/lib64/libhardware.so",
+]
+
+# The QSEE device node: keymasterd runs as system and must open it to
+# reach TrustZone; the kernel makes it root-only, so the recovery hands
+# it over as the phone's own init does. ION likewise: the keymaster HAL
+# allocates shared buffers through it as the system user.
+[[owners]]
+user = "system"
+group = "drmrpc"
+mode = 0o660
+paths = ["/dev/qseecom", "/dev/ion"]
+
+# The UFS devices the secure world reads the keymaster's rollback list
+# through. qseecomd drops itself to system and keeps only the few
+# capabilities its own code asks for, so it cannot open these while they
+# are root's alone; the key service then cannot read the list and answers
+# INVALID_KEY_BLOB for a key it would otherwise renew. The phone's own
+# init hands them over the same way, by a ueventd rule this recovery's
+# copy of does not carry.
+[[owners]]
+user = "system"
+group = "drmrpc"
+mode = 0o660
+paths = ["/dev/0:0:0:49456", "/dev/0:0:0:49476", "/dev/0:0:0:49488", "/dev/ufs-bsg0"]
+
+# Qualcomm's listener for the secure world: the keymaster daemon and the
+# keymaster HAL both need it up before they can talk to TrustZone. Started
+# first so keymasterd does not crash waiting for a channel that is not there.
+[[service]]
+path = "/vendor/bin/qseecomd"
+# Ramdisk first: /mnt/system's copies of libbase/libutils mixed with the
+# recovery's bionic crash qseecomd at runtime. The ramdisk now carries
+# libxml2/ICU; vendor and bionic follow for libdrmfs and libdl_android.
+libraries = ["/system/lib64", "/vendor/lib64", "/apex/com.android.runtime/lib64/bionic"]
+user = "root"
+groups = ["root", "drmrpc"]
+ready_property = "vendor.sys.listeners.registered"
+
+# The keymaster@4.1 HIDL HAL, which MIX 4's Keymaster 4.1 service is.
+# Skyward reaches it over hwbinder to decrypt /data.
+[[service]]
+path = "/vendor/bin/hw/android.hardware.keymaster@4.1-service-qti"
+libraries = ["/system/lib64", "/vendor/lib64", "/apex/com.android.runtime/lib64/bionic"]
+# The recovery's libhidlbase lacks Parcel::markSensitive; preload the
+# installed system's copy. libutils is needed too or the HAL dies at
+# start. adbd keeps the recovery's own.
+environment = [["LD_PRELOAD", "/mnt/system/system/lib64/libhidlbase.so:/mnt/system/system/lib64/libutils.so"]]
+user = "system"
+groups = ["system", "drmrpc"]
+ready_hardware_service = "android.hardware.keymaster@4.1::IKeymasterDevice/default"
+
+# Qualcomm's keymaster daemon, which the HAL talks to for the secure
+# world channel. The HAL starts without it but cannot answer key
+# operations until it is up. Starts only after qseecomd has registered
+# its listeners (ready_property above holds it).
+[[service]]
+path = "/vendor/bin/keymasterd"
+libraries = ["/system/lib64", "/vendor/lib64", "/apex/com.android.runtime/lib64/bionic"]
+environment = [["LD_PRELOAD", "/mnt/system/system/lib64/libhidlbase.so:/mnt/system/system/lib64/libutils.so"]]
+user = "system"
+groups = ["system", "drmrpc"]
+
+# The phone's credential service: the secure world counts the wrong answers
+# and holds off further ones, and gives back the note the key service wants
+# before it will use a key a user's credential guards. Without it the data
+# partition's files that belong to a user stay closed however the partition
+# itself opens. The AIDL directory does not run on this phone, so this is
+# the older kind over the hardware driver, which the phone's own init starts
+# as gatekeeper-1-0.
+[[service]]
+path = "/vendor/bin/hw/android.hardware.gatekeeper@1.0-service-qti"
+libraries = ["/system/lib64", "/vendor/lib64", "/apex/com.android.runtime/lib64/bionic"]
+environment = [["LD_PRELOAD", "/mnt/system/system/lib64/libhidlbase.so:/mnt/system/system/lib64/libutils.so"]]
+user = "system"
+groups = ["system", "drmrpc"]
+ready_hardware_service = "android.hardware.gatekeeper@1.0::IGatekeeper/default"
+
+# WLAN: the WCN685X on PCIe, driven by qca_cld3_wlan over the cnss2
+# platform driver. cnss2 must finish enumerating the PCIe device before the
+# wlan driver can register, so it is loaded first and fs_ready is written
+# before the wlan module. Once fs_ready is written, cnss2 powers the chip up
+# and loads its firmware, and wlan0 appears. The driver reads its settings
+# through the firmware loader as wlan/qca_cld/wlan/...; the vendor partition
+# keeps the config at /vendor/etc/wifi/wlan/, and it is mapped here because
+# the modem partition mounted at /vendor/firmware hides the vendor's own
+# firmware directory. wpa_supplicant runs on the recovery's own libraries,
+# with libnl and its own interface library from the vendor partition.
+# Whether a network joined reaches the internet is asked of the page
+# Xiaomi's Chinese system asks.
+# The firmware subsystems the bootloader loads when the system boots but
+# not when the recovery does, so their PIL firmware requests fail before
+# the firmware is mounted; the recovery re-probes them once it is mounted,
+# so PIL asks again and ueventd answers.
+#
+# Only the IPA firmware subsystem is re-probed first: it must be up BEFORE
+# the modem, with IPA down the modem self-crashes about seven seconds after
+# it goes online (kernel: enl2_dl fault), while with IPA online it runs
+# indefinitely with no crashes. The modem (4080000.qcom,mss) is re-probed
+# too: that branch holds /dev/subsys_modem open to start the MSS PIL and
+# keep the reference — no modem_loader.ko in the image (verified A5
+# 2026-12-29, CELLULAR_ROUTE §2.5). Where the AERA provider is packed in,
+# skyward skips the start entirely and the provider loads the .ko itself.
+[modem]
+# The hold-fd bring-up (the unified schema's second strategy): the IPA is
+# re-probed from the standard firmware loader path, and the modem's PIL is
+# asked for by holding its subsystem node open — no kernel module of ours.
+# Order in this list is the order they are taken up in, and the IPA has to
+# be first: with the IPA down the modem self-crashes about seven seconds
+# after it goes online (kernel: enl2_dl fault), while with the IPA up it
+# runs indefinitely with no crashes. Verified on this phone 2026-12-29
+# (hold-fd, A5 5/5, no `.ko` in the image).
+reprobe = ["soc:qcom,ipa_fws", "4080000.qcom,mss"]
+# Where the subsystem's state is read from, by the name this kernel's
+# framework gives it. This kernel is a 5.4 qgki: its subsystems live on the
+# older msm_subsys bus as `subsys0=ipa_fws`, `subsys8=modem` — nothing is
+# registered under /sys/class/remoteproc at all (verified on this phone
+# 2026-12-28). The hold is what starts the modem; this is only where its
+# running/faulted state is read.
+remoteproc = "modem"
+# The userspace the modem's QMI framework reaches for, started before the
+# hold: without rmt_storage and tftp_server the modem comes ONLINE but its
+# QMI services never register (20s with no services vs 1.4s with them).
+helpers = true
+# The rmnet chain carries the data path; it must be in before the IPA is
+# re-probed, so that rmnet_ipa3 can make the interfaces when it comes up.
+modules = ["rmnet_ctl", "rmnet_core", "rmnet_shs", "rmnet_offload"]
+interface_prefix = "rmnet_"
+# The recovery's own dial, the one the page runs too. This stood empty on
+# skyward-odin while an outside provider owned the call; that route is
+# gone and the recovery places the call itself.
+auto_dial = "ctnet"
+
+[wlan]
+pre_modules = ["cnss2"]
+pre_writes = [{ path = "/sys/kernel/cnss/fs_ready", value = "1" }]
+modules = ["qca_cld3_wlan"]
+# fs_ready makes cnss2 load the chip firmware at once; without these files
+# already under /etc/firmware the request takes the kernel down. They are
+# on the modem partition, which the recovery mounts at firmware_mnt.
+firmware = [
+    { name = "wlan/qca_cld/wlan/WCNSS_qcom_cfg.ini", path = "/vendor/etc/wifi/wlan/WCNSS_qcom_cfg.ini" },
+    { name = "wlan/qca_cld/wlan/wlan_mac.bin", path = "/vendor/etc/wifi/wlan/wlan_mac.bin", optional = true },
+    # Required: fs_ready below makes cnss2 request these at once, and a
+    # missing amss.bin takes the kernel down rather than failing the load.
+    { name = "qca6490/amss.bin", path = "/vendor/firmware_mnt/image/amss.bin" },
+    { name = "qca6490/bdwlan.elf", path = "/vendor/firmware_mnt/image/bdwlan.elf", optional = true },
+    { name = "qca6490/regdb_xiaomi.bin", path = "/vendor/firmware_mnt/image/regdb_xiaomi.bin", optional = true },
+    { name = "qca6490/regdb.bin", path = "/vendor/firmware_mnt/image/regdb.bin", optional = true },
+    { name = "qca6490/m3.bin", path = "/vendor/firmware_mnt/image/m3.bin", optional = true },
+]
+interface = "wlan0"
+supplicant = "/vendor/bin/hw/wpa_supplicant"
+libraries = ["/vendor/lib64", "/system/lib64"]
+service = "android.hardware.wifi.supplicant.ISupplicant/default"
+probe = "http://connect.rom.miui.com/generate_204"
+# Bring the WLAN up by itself at every start, on its own thread and behind
+# the pages, and join a network whose password is kept: on unless this says
+# otherwise. `false` leaves the WLAN to the switch on its page, which is off
+# until someone turns it on.
+auto = true
+# Keep the password given for a network on its page, so that joining it again
+# asks for nothing and the WLAN comes up on it by itself at the next start: on
+# unless this says otherwise. What is kept stands in two places, since the two
+# are not readable at the same time: /data/misc/wifi/skyward/wifi, beside the
+# networks MIUI keeps and with the same mode and owner it keeps them with
+# (0600, owned by wifi), once the data partition is unlocked; and
+# skyward-wifi on persist, which is mounted before the data partition can be
+# read. The second is what makes a start
+# whose data is still encrypted join a network with no lock screen password
+# given, and it is the price of that: a password in the clear on a partition
+# erasing the user's data leaves alone. `false` writes none and takes away
+# the ones an earlier start kept.
+remember = true
+# Join this network first when it is in range and a password is kept for it,
+# instead of the strongest network whose password is kept. Name yours.
+# prefer = "MyWiFi"
+# Networks to join with no page used, so that the recovery comes up on one
+# the first time. The password stands here, and so in the image the
+# configuration is packed into. A network given no password takes none.
+# networks = [{ ssid = "MyWiFi", password = "a-password-8-to-63" }]
+
+# The update server the stock updater of the Chinese system asks.
+[update]
+server = "https://update.miui.com/updates/miotaV3.php"
+
+# The stock build the recovery is made on: the Chinese system's OS1.0.8.0,
+# whose full update package on the phone maker's own download server holds
+# the boot partition the recovery is built on top of. This phone has no
+# recovery partition of its own: its recovery lives in its boot, which is
+# what the package's `recovery` field is the sum of.
+[stock]
+version = "OS1.0.8.0.UKMCNXM"
+package = "https://cdnorg.d.miui.com/OS1.0.8.0.UKMCNXM/miui_ODIN_OS1.0.8.0.UKMCNXM_68477e189f_14.0.zip"
+recovery = "8479de167a1586ee4bcf737b89187aaa7de01cc1244183cac3bcb504bc8dd2da"
+
+# The baseband's settings, with the phone's own identity, and the sensors'
+# calibration. And what of the data partition a backup leaves out because
+# the secure world keeps it in step with itself: its own storage, its apps'
+# data and the fingerprint templates.
+[backup]
+efs = ["modemst1", "modemst2", "fsg", "fsc", "persist"]
+data_skipped = ["vendor/tzstorage", "vendor/qtee", "vendor/fingerprint", "vendor/fpc", "vendor/goodix"]
+
+# Where the phone's own programs keep logs in the data partition: the
+# system's, the last kernel and logcat lines the diag service saves at each
+# start, and what the modem, Wi-Fi and Bluetooth leave when they crash.
+[wipe]
+logs = [
+    "/data/miuilog",
+    "/data/vendor/diag",
+    "/data/vendor/log",
+    "/data/vendor/ramdump",
+    "/data/vendor/ssrdump",
+    "/data/vendor/tombstones",
+    "/data/vendor/wlan_logs",
+]
+# The vibration motor: an AW8697 driven over i2c, its click a waveform
+# the driver keeps and its resonance read from the driver at f0, in
+# tenths of a hertz.
+[haptics]
+# No kept waveform: the click is made from swings at the motor's own
+# resonance that drive it and then stop it, so that it feels like a button
+# press rather than a ring.
+resonance = "/sys/bus/i2c/drivers/aw8697_haptic/0-005a/f0"
+# The AW8697 plays custom samples at two magnitudes alone; the strength
+# goes into the samples and the magnitude stays full (as on socrates).
+# The recovery also lifts the driver's gain and vmax when it opens the
+# motor, so the top of the slider is as hard as the hardware goes.
+scale_samples = true
+# Continuous range: lightest is a floor, not a lock — from a soft tap
+# to full drive stays available on the slider.
+strength = { lightest = 0.2, strongest = 1.0 }
+# The USB input current sits at 100 mA until something raises it: the
+# cable is seen and status says Charging, but the battery still goes down.
+# The driver caps the ask at 500 mA on this phone.
+[charging]
+input_current_limit = 500000
+
+# The boot control: which slot the bootloader starts next, and whether
+# each has started fully. The recovery reads it to show and to switch
+# the slots.
+[[service]]
+path = "/vendor/bin/hw/android.hardware.boot@1.1-service"
+libraries = ["/mnt/system/system/lib64", "/system/lib64", "/vendor/lib64"]
+# It reads and writes the misc partition, which is root's alone.
+user = "root"
+groups = ["root"]
+ready_hardware_service = "android.hardware.boot@1.1::IBootControl/default"
+
+# AERA's mobile data provider, which owns the modem: nothing above brings
+# it up, so the provider's own bring-up is the only one. Its daemon reads
+# ro.aera.boot as it starts and returns at once unless that reads 1, so the
+# launcher sets it through init's property service and then becomes the
+# daemon. Written last so that it starts after every program above and the
+# waits for their readiness, by which time the property service has been
+# taking Skyward's writes for the whole boot (ctl.start and logd.ready,
+# before any of these programs starts). ready_property cannot order it:
+# that names a property the program sets once it is ready, not one it waits
+# for.
+[[service]]
+path = "/system/bin/aera-cellular-launch.sh"
+user = "root"
+groups = ["root"]

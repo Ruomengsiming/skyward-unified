@@ -23,13 +23,19 @@ use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
-use skyward_config::Modem;
+use skyward_config::{BringUp, Modem};
 use skyward_net::ipa;
 use skyward_net::qmi::{self, Client, Endpoint, Socket, service};
 use skyward_net::rmnet;
 
 /// Where the kernel keeps the subsystems it starts from firmware.
 const REMOTEPROC: &str = "/sys/class/remoteproc";
+/// Where the older subsystem framework keeps its instances, by the names the
+/// phone's own init scripts use (`modem`, `ipa_fws`). A kernel of that
+/// generation registers nothing under [`REMOTEPROC`] at all — verified on
+/// MIX 4 (odin, 5.4 qgki) 2026-12-28: `/sys/class/remoteproc` an empty
+/// folder, every subsystem over here instead.
+const MSM_SUBSYS: &str = "/sys/bus/msm_subsys/devices";
 /// The firmware loader's own switch: the folder it reads images from, ahead of
 /// the folders it searches anyway. It is read and left alone — moving it takes
 /// the IPA's own firmware out of the search, which resets the whole phone —
@@ -658,7 +664,178 @@ fn bearer_line() -> String {
 }
 
 /// The steps a modem comes up in, in the order they have to happen.
+/// Bring the modem and its data path up the way this phone's configuration
+/// says it is brought up: images staged and the subsystem written to, or the
+/// subsystem devices re-probed and the modem's node held open.
 fn bring_up(modem: &Modem) -> Result<Services> {
+    match modem.bring_up() {
+        BringUp::Remoteproc => bring_up_remoteproc(modem),
+        BringUp::HoldFd => bring_up_hold_fd(modem),
+    }
+}
+
+/// The hold-fd bring-up: no images staged by the recovery and no sysfs
+/// start — the stock firmware loader search path is filled in, the IPA is
+/// powered from its own device node, and the modem's PIL is asked for by
+/// holding its subsystem node open. The open is the start; the held file is
+/// what leaves the reference that keeps the modem online. Verified on MIX 4
+/// (odin, SM8350) 2026-12-29, A5 5/5, with no `.ko` of ours in the image.
+fn bring_up_hold_fd(modem: &Modem) -> Result<Services> {
+    let libraries = if modem.libraries.is_empty() {
+        // The stock image's own pair, which is what the vendor programs are
+        // linked against where the configuration does not name them.
+        vec!["/vendor/lib64".to_string(), "/system/lib64".to_string()]
+    } else {
+        modem.libraries.clone()
+    };
+    if modem.starts_helpers() {
+        let (storage, tftp) = modem.helper_paths();
+        step("storage", || start_program(storage, &libraries))?;
+        step("tftp", || start_program(tftp, &libraries))?;
+    }
+    // Before the re-probes, not after: `rmnet_ipa*` is made when the IPA
+    // driver comes up, and only the rmnet chain is already in the kernel
+    // by then.
+    step("modules", || load_modules(modem))?;
+    for device in &modem.reprobe {
+        let lower = device.to_ascii_lowercase();
+        if lower.contains("ipa") {
+            step(&format!("reprobe:{device}"), power_up_ipa)?;
+        } else if lower.contains("mss") || lower.contains("modem") {
+            step(&format!("reprobe:{device}"), || hold_modem_open(modem, &libraries))?;
+        } else {
+            told(&format!("reprobe:{device}: left as the kernel left it"));
+        }
+    }
+    step("ipa-firmware", ipa_firmware)?;
+    let services = step("qrtr", || Services::wait(&ASKED, &NEEDED, SERVICES))?;
+    step("ipa-link", ipa_link)?;
+    // The same driver-side handoff the remoteproc path takes: the probe that
+    // ran before the modem was powered is not the handshake the downlink
+    // needs. Off by default for the same reason as there — a reload that
+    // walks into the Wi-Fi chain resets the whole phone.
+    if IPA_REPROBE {
+        step("ipa-reprobe", ipa_reprobe)?;
+    } else {
+        told(
+            "reprobe-off: the IPA driver was left as it is, since the modules the kernel says hold it are the \
+             Wi-Fi chain's own and taking those out resets the phone; the link above is what the call rides on",
+        );
+    }
+    step("debugfs", || Ok(mount_debugfs()))?;
+    Ok(services)
+}
+
+/// Place the IPA's firmware where the stock loader searches and ask the
+/// driver for it: writing to `/dev/ipa` is what makes `subsystem_get("ipa_fws")`
+/// run. The IPA must be up before the modem — a modem that comes online with
+/// the IPA down self-crashes about seven seconds later.
+fn power_up_ipa() -> Result<String> {
+    let folder = Path::new("/etc/firmware");
+    std::fs::create_dir_all(folder).with_context(|| format!("make {}", folder.display()))?;
+    let mut placed = 0usize;
+    for name in [
+        "ipa_fws.mdt",
+        "ipa_fws.elf",
+        "ipa_fws.b00",
+        "ipa_fws.b01",
+        "ipa_fws.b02",
+        "ipa_fws.b03",
+        "ipa_fws.b04",
+    ] {
+        let from = Path::new("/vendor/firmware").join(name);
+        let to = folder.join(name);
+        match std::fs::read(&from)
+            .with_context(|| format!("read {}", from.display()))
+            .and_then(|held| std::fs::write(&to, held).with_context(|| format!("write {}", to.display())))
+        {
+            Ok(()) => placed += 1,
+            Err(e) => told(&format!("did not place {name}: {e:#}")),
+        }
+    }
+    match std::fs::write("/dev/ipa", "1") {
+        Ok(()) => Ok(format!("placed {placed} of the IPA's firmware files and powered the IPA up")),
+        Err(e) => Err(anyhow::Error::from(e).context(format!(
+            "the IPA did not power up after {placed} of its firmware files were placed"
+        ))),
+    }
+}
+
+/// Place the modem's own firmware where the stock loader searches, make sure
+/// the userspace that serves its storage is up, and hold its subsystem node
+/// open for the life of the recovery.
+fn hold_modem_open(modem: &Modem, libraries: &[String]) -> Result<String> {
+    // Started early above when the configuration says `helpers`; either way
+    // they are up before the hold, since the modem reaches for them as its
+    // PIL boots and a modem that finds none comes up with no QMI services.
+    if !modem.helpers {
+        let (storage, tftp) = modem.helper_paths();
+        step("storage", || start_program(storage, libraries))?;
+        step("tftp", || start_program(tftp, libraries))?;
+    }
+    let folder = Path::new("/etc/firmware");
+    std::fs::create_dir_all(folder).with_context(|| format!("make {}", folder.display()))?;
+    let mut placed = 0usize;
+    // The modem's PIL images are on the modem partition, mounted at the
+    // folder the phone's own table names — where the recovery leaves it.
+    if let Ok(entries) = std::fs::read_dir("/vendor/firmware_mnt/image") {
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            if !name.starts_with("modem") {
+                continue;
+            }
+            let from = entry.path();
+            let to = folder.join(name.as_ref());
+            match std::fs::read(&from)
+                .with_context(|| format!("read {}", from.display()))
+                .and_then(|held| std::fs::write(&to, held).with_context(|| format!("write {}", to.display())))
+            {
+                Ok(()) => placed += 1,
+                Err(e) => told(&format!("did not place {name}: {e:#}")),
+            }
+        }
+    }
+    // The storage services are what the modem reaches for as its PIL comes
+    // up: a modem booted against a channel that is not serving yet does not
+    // get its QMI services registered. The two the recovery serves are
+    // rmtfs (14) and tftp (4096) — asked for by name here, and again as
+    // part of the dial's own set later.
+    let mut storage_ready = false;
+    if let Ok(sock) = skyward_net::qmi::Socket::open() {
+        for _ in 0..10 {
+            let found = skyward_net::qmi::discover(&sock, &[14, 4096], POLL * 2);
+            if found.iter().any(|e| e.service == 14) && found.iter().any(|e| e.service == 4096) {
+                storage_ready = true;
+                break;
+            }
+            std::thread::sleep(POLL);
+        }
+    }
+    if !storage_ready {
+        told("qrtr-storage: rmtfs(14) and tftp(4096) were not published before the modem start");
+    }
+    let device = modem.subsys_device();
+    match std::fs::OpenOptions::new().read(true).write(true).open(device) {
+        Ok(handle) => {
+            // The open called `subsystem_get`; closing would `put` it and
+            // the kernel would take the modem down again. The file is kept
+            // for the life of the recovery on purpose.
+            std::mem::forget(handle);
+            Ok(format!(
+                "placed {placed} modem firmware files and held {device} open{}",
+                if storage_ready {
+                    "; qrtr-storage: rmtfs and tftp are published"
+                } else {
+                    ""
+                }
+            ))
+        }
+        Err(e) => Err(anyhow::Error::from(e).context(format!("hold {device} open to start the modem"))),
+    }
+}
+
+fn bring_up_remoteproc(modem: &Modem) -> Result<Services> {
     step("firmware", || mount_firmware(modem))?;
     // Before the modem, not after: it reaches for its RAM storage as it
     // starts, and a modem that finds none there resets the phone whole a few
@@ -1300,8 +1477,24 @@ fn subsystem_restart(at: &Path) -> String {
 /// configuration may name the name whole or its last part — `remoteproc-mss`
 /// — and either finds the node, which is what leaves a configuration written
 /// for one phone readable on the next.
+///
+/// Two kernel generations keep those instances apart, and a phone has only
+/// one of the two: the remoteproc class, or the older msm_subsys bus whose
+/// names are the plain ones (`modem`). Both are searched, and whichever
+/// holds the name wins.
 fn instance(want: &str) -> Result<PathBuf> {
-    let root = Path::new(REMOTEPROC);
+    let mut searched = Vec::new();
+    for root in [REMOTEPROC, MSM_SUBSYS] {
+        match instance_in(Path::new(root), want) {
+            Ok(at) => return Ok(at),
+            Err(e) => searched.push(format!("{e:#}")),
+        }
+    }
+    bail!("no subsystem named {want}: {}", searched.join("; "))
+}
+
+/// Find `want` under one framework's root, or say what that root holds.
+fn instance_in(root: &Path, want: &str) -> Result<PathBuf> {
     let mut seen = Vec::new();
     let mut found = Vec::new();
     for entry in std::fs::read_dir(root).with_context(|| format!("read {}", root.display()))? {
@@ -1318,7 +1511,7 @@ fn instance(want: &str) -> Result<PathBuf> {
         }
         seen.push(format!("{folder}={name}"));
     }
-    ensure!(!seen.is_empty(), "{} holds no subsystem, so this kernel has no remote processors", root.display());
+    ensure!(!seen.is_empty(), "{} holds no subsystem", root.display());
     match found.len() {
         // One subsystem ends in the name the configuration gives: it is the
         // one. More than one would leave the choice to the order the kernel
@@ -2908,7 +3101,16 @@ fn wait_running(at: Option<&Path>, budget: Duration) -> Result<String> {
 /// `running` as the firmware is loaded again, and the services it registered
 /// go with it.
 fn subsystem_state(at: Option<&Path>) -> Option<String> {
-    std::fs::read_to_string(at?.join("state")).ok().map(|state| state.trim().to_string())
+    let state = std::fs::read_to_string(at?.join("state")).ok()?;
+    let state = state.trim();
+    // Two frameworks name it differently: remoteproc says `running`, the
+    // older msm_subsys says `ONLINE`. Everything downstream reads one word.
+    let said = if state.eq_ignore_ascii_case("ONLINE") {
+        "running"
+    } else {
+        state
+    };
+    Some(said.to_string())
 }
 
 /// Ask the modem's network service what the serving system is.

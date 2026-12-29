@@ -188,25 +188,64 @@ pub struct Firmware {
     pub optional: bool,
 }
 
-/// The phone's modem, which a recovery starts itself: the bootloader loads
-/// its firmware from a partition the recovery does not mount, and the
-/// programs its storage reaches for are ones the phone's own init runs.
+/// How a recovery brings a phone's modem up. Exactly one of these is
+/// complete in a configuration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BringUp {
+    /// The recovery mounts the firmware itself and starts the subsystem
+    /// through sysfs: `remoteproc` names the instance and the firmware
+    /// fields say where the images come from.
+    Remoteproc,
+    /// The recovery re-probes the platform devices `reprobe` names and
+    /// holds the modem's subsystem node open — the open is the PIL start,
+    /// and the held file keeps the reference that leaves the modem online.
+    /// No kernel module of our own: the stock `pm-service` does the same.
+    HoldFd,
+}
+
+/// The phone's modem and the data path a call rides on, and how the
+/// recovery brings the modem up.
+///
+/// Two strategies, named by which of the two field groups is filled in
+/// ([`Modem::bring_up`]): the remoteproc group (`remoteproc` and the
+/// firmware fields — a phone whose images the recovery has to stage
+/// itself), or the hold-fd group (`reprobe` and `subsys_device` — a phone
+/// whose subsystem starts as soon as its node is held open). Both need
+/// `interface_prefix`; both may start the modem's userspace helpers.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct Modem {
+    /// The kernel modules the data path needs, by name without `.ko`, in the
+    /// order they are loaded.
+    #[serde(default)]
+    pub modules: Vec<String>,
+    /// The prefix of the network interfaces the modem's data path makes.
+    pub interface_prefix: String,
+    /// When set, the recovery dials a data call of this APN once the modem
+    /// is up, as the system's RIL would. Left out where the call is placed
+    /// from the page instead; an empty string is not a name and is refused.
+    #[serde(default)]
+    pub auto_dial: Option<String>,
+
+    // -- remoteproc strategy --
     /// The subsystem's name under `/sys/class/remoteproc/<instance>/name`,
     /// such as `4080000.remoteproc-mss`, or the last part of it, such as
     /// `remoteproc-mss`, which is found by the one subsystem whose name ends
     /// in it. The kernel numbers those instances and the number changes from
     /// one boot to the next, so the instance is found by this name and never
-    /// by the folder it happens to have.
+    /// by the folder it happens to have. Empty where hold-fd starts the
+    /// modem instead.
+    #[serde(default)]
     pub remoteproc: String,
     /// The partition holding the firmware images, without the slot it is of.
+    #[serde(default)]
     pub firmware_partition: String,
     /// Where the images are in that partition, as a path from its top: the
     /// folder the modem's driver asks the firmware loader for them in.
+    #[serde(default)]
     pub firmware_path: String,
     /// Where that partition is mounted while the modem starts, which is also
     /// what the firmware loader is pointed at.
+    #[serde(default)]
     pub firmware_mount: String,
     /// The partition the subsystems that are not the modem's are read from —
     /// the IPA's own firmware and the DSPs' images — as the phone's own table
@@ -217,22 +256,87 @@ pub struct Modem {
     /// unmounted. Empty on a phone whose recovery reads those images already.
     #[serde(default)]
     pub vendor_firmware_partition: String,
+
+    // -- userspace helpers (both strategies) --
+    /// Whether to start the modem's userspace helpers where the remoteproc
+    /// strategy does not already need them: the hold-fd path has no
+    /// firmware staging of its own, but the modem still reaches for its
+    /// storage the moment it comes online.
+    #[serde(default)]
+    pub helpers: bool,
     /// The program that serves the modem's RAM storage: without it the modem
-    /// starts, and the phone resets whole a few seconds later.
+    /// starts, and the phone resets whole a few seconds later. Empty falls
+    /// back to `/vendor/bin/rmt_storage`.
+    #[serde(default)]
     pub storage: String,
     /// The program that serves the modem its firmware files the same way,
-    /// and is needed for the same reason.
+    /// and is needed for the same reason. Empty falls back to
+    /// `/vendor/bin/tftp_server`.
+    #[serde(default)]
     pub tftp: String,
     /// Directories searched for the libraries those two programs need,
     /// before the recovery's own: the phone's vendor programs are linked
     /// against the vendor partition's.
     #[serde(default)]
     pub libraries: Vec<String>,
-    /// The kernel modules the data path needs, by name without `.ko`, in the
-    /// order they are loaded.
-    pub modules: Vec<String>,
-    /// The prefix of the network interfaces the modem's data path makes.
-    pub interface_prefix: String,
+
+    // -- hold-fd strategy --
+    /// The subsystem platform devices to re-probe once the firmware is
+    /// mounted, by their names under the platform bus: `soc:qcom,ipa_fws`
+    /// first (the IPA must be up before the modem, or the modem self-crashes
+    /// about seven seconds after it goes online), then the modem's own.
+    #[serde(default)]
+    pub reprobe: Vec<String>,
+    /// The device node whose open starts the modem's PIL and whose held file
+    /// keeps it online. Empty falls back to `/dev/subsys_modem`.
+    #[serde(default)]
+    pub subsys_device: String,
+}
+
+impl Modem {
+    /// Which bring-up the configuration names. `reprobe` filled in means
+    /// hold-fd — the subsystem node is held open instead of started from
+    /// sysfs — and `remoteproc` beside it is then only where the state is
+    /// read from. With no `reprobe`, the remoteproc group brings the modem
+    /// up.
+    pub fn bring_up(&self) -> BringUp {
+        if self.reprobe.is_empty() {
+            BringUp::Remoteproc
+        } else {
+            BringUp::HoldFd
+        }
+    }
+
+    /// The device node the hold-fd strategy opens and keeps.
+    pub fn subsys_device(&self) -> &str {
+        if self.subsys_device.is_empty() {
+            "/dev/subsys_modem"
+        } else {
+            &self.subsys_device
+        }
+    }
+
+    /// The helpers' programs, with the paths a phone's stock image keeps
+    /// them at standing in for an empty one.
+    pub fn helper_paths(&self) -> (&str, &str) {
+        let storage = if self.storage.is_empty() {
+            "/vendor/bin/rmt_storage"
+        } else {
+            &self.storage
+        };
+        let tftp = if self.tftp.is_empty() {
+            "/vendor/bin/tftp_server"
+        } else {
+            &self.tftp
+        };
+        (storage, tftp)
+    }
+
+    /// Whether the helpers are started before the modem: the remoteproc
+    /// strategy always needs them, and hold-fd needs them when asked.
+    pub fn starts_helpers(&self) -> bool {
+        self.helpers || self.bring_up() == BringUp::Remoteproc
+    }
 }
 
 /// The phone maker's update server, which the stock updater asks about the
@@ -766,36 +870,76 @@ impl DeviceConfig {
             }
         }
         if let Some(modem) = &cfg.modem {
-            let name = &modem.remoteproc;
-            ensure!(!name.is_empty() && !name.contains('/'), "[modem] remoteproc: {name} is not a subsystem's name");
-            let partition = &modem.firmware_partition;
-            ensure!(!partition.is_empty() && !partition.contains('/'), "[modem] firmware_partition: {partition} is not a partition's name");
-            let inside = Path::new(&modem.firmware_path);
-            ensure!(
-                !modem.firmware_path.is_empty() && inside.components().all(|c| matches!(c, std::path::Component::Normal(_))),
-                "[modem] firmware_path: {} is not a path from the top of {partition}",
-                modem.firmware_path
-            );
-            ensure!(from_the_top(Path::new(&modem.firmware_mount)), "[modem] firmware_mount: {} is not an absolute path", modem.firmware_mount);
-            let vendor = &modem.vendor_firmware_partition;
-            ensure!(
-                vendor.is_empty() || !vendor.contains('/'),
-                "[modem] vendor_firmware_partition: {vendor} is not a partition's name"
-            );
-            for program in [&modem.storage, &modem.tftp] {
-                ensure!(from_the_top(Path::new(program)), "[modem] {program} is not an absolute path");
-            }
-            for library in &modem.libraries {
-                ensure!(from_the_top(Path::new(library)), "[modem] libraries: {library} is not an absolute path");
-            }
+            let prefix = &modem.interface_prefix;
+            ensure!(!prefix.is_empty() && !prefix.contains('/'), "[modem] interface_prefix: {prefix} is not a prefix of an interface's name");
             for module in &modem.modules {
                 ensure!(
                     !module.is_empty() && !module.contains('/') && !module.ends_with(".ko"),
                     "[modem] modules: {module} is not a module's name without its .ko"
                 );
             }
-            let prefix = &modem.interface_prefix;
-            ensure!(!prefix.is_empty() && !prefix.contains('/'), "[modem] interface_prefix: {prefix} is not a prefix of an interface's name");
+            for program in [&modem.storage, &modem.tftp] {
+                ensure!(
+                    program.is_empty() || from_the_top(Path::new(program)),
+                    "[modem] {program} is not an absolute path"
+                );
+            }
+            for library in &modem.libraries {
+                ensure!(from_the_top(Path::new(library)), "[modem] libraries: {library} is not an absolute path");
+            }
+            if let Some(apn) = &modem.auto_dial {
+                ensure!(!apn.is_empty(), "[modem] auto_dial: an empty string is not an APN — leave the key out instead");
+            }
+
+            // One bring-up strategy is named: `reprobe` means hold-fd (the
+            // subsystem node is held open), with `remoteproc` optional
+            // beside it as where the state is read from. No `reprobe` means
+            // the remoteproc group is the bring-up and must be complete.
+            let named_subsystem = !modem.remoteproc.is_empty();
+            let named_reprobe = !modem.reprobe.is_empty();
+            ensure!(
+                named_subsystem || named_reprobe,
+                "[modem] neither remoteproc nor reprobe names the bring-up"
+            );
+            if named_reprobe {
+                for device in &modem.reprobe {
+                    ensure!(
+                        !device.is_empty() && !device.contains('/'),
+                        "[modem] reprobe: {device} is not a platform device's name"
+                    );
+                }
+                ensure!(
+                    modem.subsys_device.is_empty() || from_the_top(Path::new(&modem.subsys_device)),
+                    "[modem] subsys_device: {} is not an absolute path",
+                    modem.subsys_device
+                );
+                if named_subsystem {
+                    ensure!(!modem.remoteproc.contains('/'), "[modem] remoteproc: {} is not a subsystem's name", modem.remoteproc);
+                }
+            } else {
+                ensure!(
+                    !modem.remoteproc.contains('/'),
+                    "[modem] remoteproc: {} is not a subsystem's name",
+                    modem.remoteproc
+                );
+                let partition = &modem.firmware_partition;
+                ensure!(!partition.is_empty() && !partition.contains('/'), "[modem] firmware_partition: {partition} is not a partition's name");
+                let inside = Path::new(&modem.firmware_path);
+                ensure!(
+                    !modem.firmware_path.is_empty() && inside.components().all(|c| matches!(c, std::path::Component::Normal(_))),
+                    "[modem] firmware_path: {} is not a path from the top of {partition}",
+                    modem.firmware_path
+                );
+                ensure!(from_the_top(Path::new(&modem.firmware_mount)), "[modem] firmware_mount: {} is not an absolute path", modem.firmware_mount);
+                let vendor = &modem.vendor_firmware_partition;
+                ensure!(
+                    vendor.is_empty() || !vendor.contains('/'),
+                    "[modem] vendor_firmware_partition: {vendor} is not a partition's name"
+                );
+                for program in [&modem.storage, &modem.tftp] {
+                    ensure!(!program.is_empty(), "[modem] {program} is not an absolute path");
+                }
+            }
         }
         Ok(cfg)
     }
@@ -1227,6 +1371,52 @@ tftp = \"/vendor/bin/tftp_server\"\nmodules = [\"rmnet_core\"]\ninterface_prefix
     }
 
     #[test]
+    fn odin_starts_its_modem_by_holding_the_subsystem_open() {
+        // The MIX 4's own configuration, carried over from skyward-odin
+        // with its [modem] renamed to the unified schema's fields.
+        match DeviceConfig::parse(include_str!("../../../devices/odin.toml")) {
+            Ok(cfg) => {
+                let modem = cfg.modem.expect("the MIX 4's modem is described");
+                assert_eq!(modem.bring_up(), BringUp::HoldFd);
+                assert_eq!(modem.subsys_device(), "/dev/subsys_modem");
+                assert!(modem.starts_helpers());
+                assert_eq!(modem.interface_prefix, "rmnet_");
+                assert_eq!(modem.remoteproc, "modem", "the state lookup sits beside the hold, not instead of it");
+            }
+            Err(e) => panic!("the MIX 4's configuration did not parse: {e:#}"),
+        }
+    }
+
+    #[test]
+    fn a_modem_can_be_started_by_holding_its_subsystem_open() {
+        // The MIX 4 (odin) bring-up: no remoteproc staging of its own —
+        // the IPA is re-probed from /etc/firmware and the modem's PIL is
+        // held open through its subsystem node. Verified on that phone
+        // 2026-12-29 (hold-fd, A5 5/5).
+        const BASE: &str = "[device]\ncodename = \"odin\"\n[modem]\n\
+reprobe = [\"soc:qcom,ipa_fws\", \"4080000.qcom,mss\"]\n\
+helpers = true\n\
+modules = [\"rmnet_ctl\", \"rmnet_core\", \"rmnet_shs\", \"rmnet_offload\"]\n\
+interface_prefix = \"rmnet_\"\n\
+auto_dial = \"ctnet\"\n";
+        let cfg = DeviceConfig::parse(BASE).unwrap();
+        let modem = cfg.modem.expect("the MIX 4's modem is described");
+        assert_eq!(modem.bring_up(), BringUp::HoldFd);
+        assert_eq!(modem.subsys_device(), "/dev/subsys_modem");
+        assert!(modem.starts_helpers(), "helpers are asked for where hold-fd needs them");
+        assert_eq!(modem.helper_paths(), ("/vendor/bin/rmt_storage", "/vendor/bin/tftp_server"));
+        assert_eq!(modem.auto_dial.as_deref(), Some("ctnet"));
+
+        let edited = |line: &str, with: &str| DeviceConfig::parse(&BASE.replace(line, with));
+        assert!(edited("reprobe = [\"soc:qcom,ipa_fws\", \"4080000.qcom,mss\"]\n", "").is_err(), "a bring-up must be named");
+        assert!(
+            edited("helpers = true\n", "helpers = true\nremoteproc = \"qcom,mss\"\n").is_ok(),
+            "remoteproc beside reprobe is the state lookup, not a second bring-up"
+        );
+        assert!(edited("interface_prefix = \"rmnet_\"", "interface_prefix = \"\"").is_err());
+    }
+
+    #[test]
     fn nezha_brings_its_wlan_up_from_its_own_partitions() {
         let cfg = DeviceConfig::parse(include_str!("../../../devices/nezha.toml")).unwrap();
         assert!(cfg.modules.sources.iter().any(|s| s == "system_dlkm"), "the kernel's own modules are a source");
@@ -1297,3 +1487,5 @@ tftp = \"/vendor/bin/tftp_server\"\nmodules = [\"rmnet_core\"]\ninterface_prefix
         assert!(nezha.services[0].uses(Path::new("/vendor")), "its shell and its libraries are the vendor partition's");
     }
 }
+
+
