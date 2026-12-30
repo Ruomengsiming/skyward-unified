@@ -150,9 +150,6 @@ jobs:
           tools/skyward-pack recovery --stock stock/recovery.img --binary tools/skyward --system-init tools/system-init \
             --config "devices/$DEVICE.toml" --font resources/fonts/MiSansVF.ttf --mono resources/fonts/KirkMono-Regular.ttf \
             --mono-license resources/fonts/KirkMono-OFL.txt \
-            --magisk-dir "devices/$DEVICE/magisk" \
-            --magisk-alpha-dir "devices/$DEVICE/magisk-alpha" \
-            --sukisu-dir "devices/$DEVICE/sukisu" \
             --out "out/$name.img"
           echo "name=$name" >> "$GITHUB_OUTPUT"
       # The image is the whole partition, flashed as it is, and most of it

@@ -429,12 +429,32 @@ impl App {
         };
         let flow = self.state.cellular_flow;
         let carried = if c.enabled { flow.rx + flow.tx } else { 0 };
+        // The speed figure decays over a few ticks after traffic stops so
+        // it does not flicker on and off with every gap between packets.
+        // With no call up the hold is cleared at once: a mark that is not
+        // of a call carries no figure.
+        let shown = if !c.enabled {
+            *self.state.flow_hold.borrow_mut() = None;
+            self.state.flow_hold_ticks.set(0);
+            None
+        } else if carried > 0 {
+            let s = fmt::speed(carried);
+            *self.state.flow_hold.borrow_mut() = Some(s.clone());
+            self.state.flow_hold_ticks.set(3);
+            Some(s)
+        } else if self.state.flow_hold_ticks.get() > 0 {
+            self.state.flow_hold_ticks.set(self.state.flow_hold_ticks.get() - 1);
+            self.state.flow_hold.borrow().clone()
+        } else {
+            *self.state.flow_hold.borrow_mut() = None;
+            None
+        };
         Some(CellMark {
             level,
             dbm: sim.and_then(|s| s.dbm),
             receiving: c.enabled && flow.receiving,
             sending: c.enabled && flow.sending,
-            flow: (carried > 0).then(|| fmt::speed(carried)),
+            flow: shown,
             rat,
             // The arrows and the figure follow the data switch, not merely a
             // link the kernel may still hold: off means bars alone.

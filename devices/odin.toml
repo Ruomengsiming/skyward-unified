@@ -217,6 +217,9 @@ interface_prefix = "rmnet_"
 # skyward-odin while an outside provider owned the call; that route is
 # gone and the recovery places the call itself.
 auto_dial = "ctnet"
+# The uplink is told QMAP (5): SM8350's rmnet egress has no checksum flag,
+# so the frames leave as plain MAP — verified on this phone, 5/5.
+ul_agg_protocol = 5
 
 [wlan]
 pre_modules = ["cnss2"]
@@ -279,6 +282,8 @@ server = "https://update.miui.com/updates/miotaV3.php"
 [stock]
 version = "OS1.0.8.0.UKMCNXM"
 package = "https://cdnorg.d.miui.com/OS1.0.8.0.UKMCNXM/miui_ODIN_OS1.0.8.0.UKMCNXM_68477e189f_14.0.zip"
+# This phone's recovery is its boot.
+partition = "boot"
 recovery = "8479de167a1586ee4bcf737b89187aaa7de01cc1244183cac3bcb504bc8dd2da"
 
 # The baseband's settings, with the phone's own identity, and the sensors'

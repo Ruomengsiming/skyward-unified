@@ -559,10 +559,10 @@ const CELL_BAR_GAP_DP: f32 = 1.8;
 const CELL_BAR_H_DP: [f32; 4] = [3.4, 6.2, 9.0, 11.8];
 const CELL_BARS_GAP_DP: f32 = 1.9;
 /// The generation tag with the bars, as the stock bar writes it: `4G` / `5G`.
-const RAT_PX_DP: f32 = 7.0;
+const RAT_PX_DP: f32 = 6.0;
 /// Digits sit on the baseline and stand above it. The tallest bar's top is
 /// `FAN_POINT_DP − CELL_BAR_H_DP[3]` above the bar's middle; the baseline is
-/// half a dp above that: snug to the bars' top, still clear of them.
+/// one dp above that: a one-point gap between the tag and the bars' top.
 const RAT_BASE_DP: f32 = FAN_POINT_DP - CELL_BAR_H_DP[3] - 0.5;
 
 /// Mobile data in `ink`, left of `right` and on the bar's middle `cy`: the

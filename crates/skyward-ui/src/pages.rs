@@ -2635,9 +2635,17 @@ pub fn advanced(cx: &Ctx) -> Frame {
     let (t, f, l) = (cx.t, cx.f, cx.state.lang);
     let mut c = page(cx);
     let top = t.m.content_top;
-    let tools = widgets::list(&mut c, t, f, top, &[
+    // SukiSU is listed only when the device's configuration defines it:
+    // the row and its action go together, so the list and the hits below
+    // stay one for one.
+    let sukisu = cx.state.sukisu_defined;
+    let mut rows = vec![
         Row::new(l.pick(texts::page::MAGISK)).icon(GREEN, Icon::Shield),
-        Row::new(l.pick(texts::page::SUKISU)).icon(GREEN, Icon::Shield),
+    ];
+    if sukisu {
+        rows.push(Row::new(l.pick(texts::page::SUKISU)).icon(GREEN, Icon::Shield));
+    }
+    rows.extend([
         Row::new(l.pick(texts::page::FILES)).icon(BLUE, Icon::Folder),
         Row::new(l.pick(texts::page::TERMINAL)).icon(SLATE, Icon::Terminal),
         Row::new(l.pick(texts::page::RELABEL)).icon(PURPLE, Icon::Shield),
@@ -2645,9 +2653,12 @@ pub fn advanced(cx: &Ctx) -> Frame {
         Row::new(l.pick(texts::page::LOGS)).icon(ORANGE, Icon::Log),
         Row::new(l.pick(texts::page::UPDATE)).icon(GREEN, Icon::Layers).trail(Trail::Value(update_value(cx))),
     ]);
-    let out = hits(&tools.rows, &[
-        Action::Open(Screen::Magisk),
-        Action::Open(Screen::SukiSU),
+    let tools = widgets::list(&mut c, t, f, top, &rows);
+    let mut acts = vec![Action::Open(Screen::Magisk)];
+    if sukisu {
+        acts.push(Action::Open(Screen::SukiSU));
+    }
+    acts.extend([
         Action::Open(Screen::Files),
         Action::Open(Screen::Terminal),
         Action::Open(Screen::Relabel),
@@ -2655,6 +2666,7 @@ pub fn advanced(cx: &Ctx) -> Frame {
         Action::Open(Screen::Logs),
         Action::Open(Screen::Update),
     ]);
+    let out = hits(&tools.rows, &acts);
     Frame::new(t, c, out, l.pick(texts::page::ADVANCED), top)
 }
 

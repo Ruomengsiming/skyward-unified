@@ -1,15 +1,36 @@
 #!/bin/bash
 set -euo pipefail
-export PATH="/home/han/.cargo/bin:$PATH"
-export ANDROID_NDK_HOME=/home/han/android-ndk-r29
+
+# Resolve the repository root from this script's own location, so nothing here
+# depends on where the checkout lives.
+HERE="$(cd "$(dirname "$0")" && pwd)"
+REPO="$(cd "$HERE/.." && pwd)"
+cd "$REPO"
+
+# Machine-local inputs (stock boot image, odin packer, odin libs, output copy
+# target) live in scripts/rebuild_local.env, which is gitignored.
+if [ -f "$HERE/rebuild_local.env" ]; then
+  # shellcheck source=/dev/null
+  . "$HERE/rebuild_local.env"
+fi
+: "${SKYWARD_ODIN_STOCK:?set SKYWARD_ODIN_STOCK in scripts/rebuild_local.env (path to the stock boot.img)}"
+: "${SKYWARD_ODIN_PACK:?set SKYWARD_ODIN_PACK in scripts/rebuild_local.env (path to odin_pack.py)}"
+: "${SKYWARD_ODIN_LIBS:?set SKYWARD_ODIN_LIBS in scripts/rebuild_local.env (odin-pack libs directory)}"
+
+export PATH="$HOME/.cargo/bin:$PATH"
+export ANDROID_NDK_HOME="${ANDROID_NDK_HOME:-$HOME/android-ndk-r29}"
 export ANDROID_NDK_ROOT="$ANDROID_NDK_HOME"
-cd /home/han/build/skyward-unified
+
 cargo ndk -t arm64-v8a --platform 30 build --release -p skyward
+# The second system's first program is static: it runs before any system
+# library is loaded. Its own target-dir keeps it out of skyward's build.
+env RUSTFLAGS='-C target-feature=+crt-static' \
+  cargo ndk -t arm64-v8a --platform 30 build --release -p skyward-system-init --target-dir target/system-init
 cargo build --release -p skyward-pack
 # Tool folders come from devices/<codename>.toml [tools] (shared tools/).
 # SukiSU for xuanyuan is prepared from [sukisu] when stock images exist.
-python3 /mnt/f/DevCache/skyward_new/skyward/devices/odin/pack/odin_pack.py \
-  --stock "/mnt/e/小米MIX4刷机/payload-dumper-go_64/img/boot.img" \
+python3 "$SKYWARD_ODIN_PACK" \
+  --stock "$SKYWARD_ODIN_STOCK" \
   --binary target/aarch64-linux-android/release/skyward \
   --system-init target/system-init/aarch64-linux-android/release/system-init \
   --config devices/odin.toml \
@@ -18,7 +39,7 @@ python3 /mnt/f/DevCache/skyward_new/skyward/devices/odin/pack/odin_pack.py \
   --mono-license resources/fonts/KirkMono-OFL.txt \
   --task-profiles crates/skyward-pack/src/task_profiles.json \
   --mtp-rc crates/skyward-pack/src/mtp.rc \
-  --libs-dir /mnt/f/DevCache/skyward_new/skyward/devices/odin/libs \
+  --libs-dir "$SKYWARD_ODIN_LIBS" \
   --magisk-dir tools/magisk \
   --magisk-alpha-dir tools/magisk-alpha \
   --magisk-runtime-dir tools/magisk-runtime \
@@ -36,6 +57,8 @@ target/release/skyward-pack recovery \
   --mono resources/fonts/KirkMono-Regular.ttf \
   --mono-license resources/fonts/KirkMono-OFL.txt \
   --out out/skyward-unified-xuanyuan.img
-cp -f out/skyward-unified-odin.img out/skyward-unified-xuanyuan.img /mnt/e/MiMoProject/Skyward/out/
+if [ -n "${SKYWARD_OUT_COPY:-}" ]; then
+  cp -f out/skyward-unified-odin.img out/skyward-unified-xuanyuan.img "$SKYWARD_OUT_COPY/"
+fi
 sha256sum out/skyward-unified-odin.img out/skyward-unified-xuanyuan.img
 echo DONE

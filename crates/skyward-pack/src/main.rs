@@ -70,20 +70,24 @@ enum Cmd {
         mono_license: PathBuf,
         /// A folder of Magisk's boot-patch tools (magiskboot, magiskinit,
         /// boot_patch.sh, …), added under system/bin/magisk/ so the Magisk
-        /// page can install Magisk without a zip.
+        /// page can install Magisk without a zip. Only overrides the path
+        /// of a tool the toml's [tools] already carries.
         #[arg(long)]
         magisk_dir: Option<PathBuf>,
         /// The same, for Magisk Alpha, added under
-        /// system/bin/magisk-alpha/.
+        /// system/bin/magisk-alpha/. Only overrides the path of a tool
+        /// the toml's [tools] already carries.
         #[arg(long)]
         magisk_alpha_dir: Option<PathBuf>,
         /// Magisk runtime extras (busybox, magiskpolicy, …), added under
-        /// system/bin/magisk-runtime/. Defaults to [tools].magisk_runtime.
+        /// system/bin/magisk-runtime/. Defaults to [tools].magisk_runtime;
+        /// only overrides the path of a tool the toml already carries.
         #[arg(long)]
         magisk_runtime_dir: Option<PathBuf>,
         /// A folder of the SukiSU images the recovery installs with: the
         /// already-patched init boot and the stock one to put back, added
-        /// under system/bin/sukisu/.
+        /// under system/bin/sukisu/. Only used when the toml has [sukisu];
+        /// the toml alone decides whether the image carries SukiSU.
         #[arg(long)]
         sukisu_dir: Option<PathBuf>,
         #[arg(long)]
@@ -91,10 +95,10 @@ enum Cmd {
     },
     /// Print the stock build a device's recovery is made on, as lines of
     /// name=value: its version, where its full update package is, and the
-    /// SHA-256 of the recovery partition in that package. Given somewhere
-    /// to write it, also take that partition out of the package on its
-    /// server, reading only what the partition takes, and write it there
-    /// once its SHA-256 is that one.
+    /// SHA-256 of the partition in that package the configuration names.
+    /// Given somewhere to write it, also take that partition out of the
+    /// package on its server, reading only what the partition takes, and
+    /// write it there once its SHA-256 is that one.
     Stock {
         /// The device configuration, devices/<codename>.toml.
         #[arg(long)]
@@ -102,6 +106,13 @@ enum Cmd {
         /// Where to write the stock recovery image.
         #[arg(long)]
         out: Option<PathBuf>,
+        /// The partition the recovery is made on, as the full update package
+        /// names it: "recovery" on a phone with a recovery partition of its
+        /// own, "boot" on one whose recovery is its boot (odin). Overrides
+        /// the configuration's `[stock].partition`; with neither given, the
+        /// partition named recovery.
+        #[arg(long)]
+        partition: Option<String>,
     },
     /// Take what a device's own partitions say of the programs they carry
     /// out of its stock build's full update package on its server: the
@@ -168,22 +179,36 @@ fn main() -> Result<()> {
             let read = |p: &PathBuf| std::fs::read(p).with_context(|| format!("read {}", p.display()));
             let cfg = skyward_config::DeviceConfig::load(&config)?;
             // Shared folders under tools/, overridable per device in
-            // [tools]; CLI flags still win when given.
+            // [tools]. The toml alone decides which tools enter the
+            // image: a CLI folder only overrides the path of a tool the
+            // toml carries, never turns one on by itself.
             let tools = cfg.tools.clone().unwrap_or_default();
-            let magisk_dir = magisk_dir.or_else(|| tools.magisk.as_ref().and_then(|t| t.dir("tools/magisk")));
-            let magisk_alpha_dir =
-                magisk_alpha_dir.or_else(|| tools.magisk_alpha.as_ref().and_then(|t| t.dir("tools/magisk-alpha")));
-            let magisk_runtime_dir =
-                magisk_runtime_dir.or_else(|| tools.magisk_runtime.as_ref().and_then(|t| t.dir("tools/magisk-runtime")));
+            let magisk_dir = tool_dir(magisk_dir, tools.magisk.as_ref().and_then(|t| t.dir("tools/magisk")), "magisk");
+            let magisk_alpha_dir = tool_dir(
+                magisk_alpha_dir,
+                tools.magisk_alpha.as_ref().and_then(|t| t.dir("tools/magisk-alpha")),
+                "magisk-alpha",
+            );
+            let magisk_runtime_dir = tool_dir(
+                magisk_runtime_dir,
+                tools.magisk_runtime.as_ref().and_then(|t| t.dir("tools/magisk-runtime")),
+                "magisk-runtime",
+            );
             // SukiSU is pack-time: only when the toml has [sukisu], and
             // only when the prebaked cache matches the kernel of the stock
-            // image named there (or the CLI still passes --sukisu-dir).
-            let sukisu_dir = match sukisu_dir {
-                Some(dir) => Some(dir),
-                None => match &cfg.sukisu {
-                    Some(s) => prepare_sukisu(s)?,
-                    None => None,
-                },
+            // image named there. --sukisu-dir only overrides that folder;
+            // a device whose toml has no [sukisu] gets none either way.
+            let sukisu_dir = match (sukisu_dir, &cfg.sukisu) {
+                (Some(dir), Some(_)) => Some(dir),
+                (Some(dir), None) => {
+                    eprintln!(
+                        "sukisu: {} ignored; the toml has no [sukisu]; this image carries no SukiSU",
+                        dir.display()
+                    );
+                    None
+                }
+                (None, Some(s)) => prepare_sukisu(s)?,
+                (None, None) => None,
             };
             rd.replace(paths::RECOVERY, read(&binary)?)?;
             // Install scripts look for the commands a stock recovery lacks
@@ -299,11 +324,12 @@ fn main() -> Result<()> {
                 .with_context(|| format!("{} has no vbmeta image the rollback index is read of", stock.display()))?;
             write(&out, &img, &avb::footed(&bytes, "recovery", size, &Sha256::digest(&bytes), rollback_index)?)
         }
-        Cmd::Stock { config, out } => {
+        Cmd::Stock { config, out, partition } => {
             let stock = skyward_config::DeviceConfig::load(&config)?.stock.with_context(|| format!("{} names no stock build", config.display()))?;
+            let partition = partition.or(stock.partition.clone()).unwrap_or_else(|| String::from(DEFAULT_PARTITION));
             println!("version={}\npackage={}\nrecovery={}", stock.version, stock.package, stock.recovery);
             match out {
-                Some(out) => take_stock_recovery(&stock, &out),
+                Some(out) => take_stock_partition(&stock, &out, &partition),
                 None => Ok(()),
             }
         }
@@ -315,19 +341,23 @@ fn main() -> Result<()> {
     }
 }
 
-/// The partition a recovery is made on, as a full update package names it.
-const RECOVERY: &str = "recovery";
+/// The partition taken out of the full update package when neither the
+/// configuration nor the command line names one: a phone with a recovery
+/// partition of its own keeps its recovery in the partition of that name.
+const DEFAULT_PARTITION: &str = "recovery";
 
-/// Take the recovery partition out of the stock build's full update package
-/// on its server, reading only what that partition takes of it, and write it
-/// to `out` once its SHA-256 is the one the configuration names.
-fn take_stock_recovery(stock: &skyward_config::Stock, out: &Path) -> Result<()> {
+/// Take one partition out of the stock build's full update package on its
+/// server, reading only what that partition takes of it, and write it to
+/// `out` once its SHA-256 is the one the configuration names. The
+/// partition is the one the recovery is made on: `recovery` where the
+/// phone has one of its own, `boot` where the recovery is its boot.
+fn take_stock_partition(stock: &skyward_config::Stock, out: &Path, partition: &str) -> Result<()> {
     let parent = out.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
     std::fs::create_dir_all(parent).with_context(|| format!("make {}", parent.display()))?;
     // Taken out beside where it goes, so it is moved there whole.
     let work = tempfile::Builder::new().prefix(".stock").tempdir_in(parent).with_context(|| format!("make a folder in {}", parent.display()))?;
     let payload = unpayload::Payload::open_url(&stock.package).with_context(|| format!("open {}", stock.package))?;
-    let options = unpayload::ExtractOptions { output_dir: work.path().to_path_buf(), partitions: vec![RECOVERY.into()], ..Default::default() };
+    let options = unpayload::ExtractOptions { output_dir: work.path().to_path_buf(), partitions: vec![partition.to_string()], ..Default::default() };
     let report = |event: unpayload::Event<'_>| match event {
         unpayload::Event::Started { partitions } => {
             for (name, bytes) in partitions {
@@ -337,10 +367,10 @@ fn take_stock_recovery(stock: &skyward_config::Stock, out: &Path) -> Result<()> 
         unpayload::Event::Extracted(image) => println!("took {} out: {} bytes", image.partition, image.size),
         unpayload::Event::Progress { .. } => {}
     };
-    let taken = payload.extract(&options, &report).with_context(|| format!("take {RECOVERY} out of {}", stock.package))?;
-    let image = taken.iter().find(|i| i.partition == RECOVERY).with_context(|| format!("{} holds no {RECOVERY} partition", stock.package))?;
+    let taken = payload.extract(&options, &report).with_context(|| format!("take {partition} out of {}", stock.package))?;
+    let image = taken.iter().find(|i| i.partition == partition).with_context(|| format!("{} holds no {partition} partition", stock.package))?;
     let sum = hex::encode(image.sha256.as_deref().context("the package's own sum of the image was not checked")?);
-    ensure!(sum == stock.recovery, "the {RECOVERY} partition in {} has the SHA-256 {sum}, where the configuration names {}", stock.package, stock.recovery);
+    ensure!(sum == stock.recovery, "the {partition} partition in {} has the SHA-256 {sum}, where the configuration names {}", stock.package, stock.recovery);
     std::fs::rename(&image.path, out).with_context(|| format!("move {} to {}", image.path.display(), out.display()))?;
     println!("wrote {} ({} bytes), its SHA-256 the one the configuration names", out.display(), image.size);
     Ok(())
@@ -394,6 +424,20 @@ fn without(props: &[u8], names: &[&str]) -> Vec<u8> {
     out
 }
 
+/// A tool folder from the CLI, or from the toml when no flag was given.
+/// The flag only overrides the path of a tool the toml already carries:
+/// a tool the toml leaves out stays out, so the toml alone decides what
+/// enters the image.
+fn tool_dir(flag: Option<PathBuf>, from_toml: Option<PathBuf>, tool: &str) -> Option<PathBuf> {
+    match (flag, from_toml) {
+        (Some(dir), Some(_)) => Some(dir),
+        (Some(dir), None) => {
+            eprintln!("{tool}: {} ignored; the toml does not carry {tool}; this image leaves it out", dir.display());
+            None
+        }
+        (None, from_toml) => from_toml,
+    }
+}
 /// Pack-time SukiSU: read the stock image the toml names, take the kernel
 /// version it is for, and return the folder to embed — only when a cache
 /// of prebaked images matches that kernel. No cache (or a mismatch) leaves

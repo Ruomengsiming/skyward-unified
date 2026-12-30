@@ -35,6 +35,15 @@ pub const IPA_PIPES: u32 = 0x10;
 /// The aggregation the call's channel is programmed with, and its formats.
 pub const IPA_AGGREGATION: u32 = 6;
 pub const IPA_FORMATS: u32 = 7;
+/// The uplink format word the old egress request carries: MAP, aggregation
+/// and muxing (`RMNET_IOCTL_EGRESS_FORMAT_*` bits 1-3). The CHECKSUM bit
+/// (bit 4) is deliberately off — with it the driver configures the pipe for
+/// eight-byte headers (MAP plus a UL checksum header) while this side's
+/// rmnet link carries no egress-checksum flag this kernel's UAPI exposes,
+/// so rmnet writes plain four-byte MAP: a pipe reading eight would take
+/// the IP header for checksum metadata and every uplink frame would die
+/// at the modem with the bearer counters at zero.
+const EGRESS_FORMAT: u32 = 0x0e;
 /// The request that registers a link as the one a mux rides on. Unlike the
 /// two above, this one is what the downlink needs: without it the kernel
 /// hands the call's packets to no link at all.
@@ -79,6 +88,11 @@ const IFLA_RMNET_FLAGS: u16 = 2;
 /// interface's own `rx_packets` already has it).
 const RMNET_INGRESS_DEAGGREGATION: u32 = 1 << 0;
 const RMNET_INGRESS_MAP_CKSUMV5: u32 = 1 << 4;
+/// IPA >= v4.5 with dl_csum_offload_enabled makes the kernel's QMAP header
+/// 8 bytes (MAP + v5 checksum), so rmnet needs CKSUMV5 to parse it. The
+/// kernel sets dl_csum_offload_enabled based on the IPA hardware version —
+/// on both SM8350 (IPA 4.5+) and SM8750 (IPA 5.5) it is on, so both need
+/// the flag.
 const RMNET_FLAGS: u32 = RMNET_INGRESS_DEAGGREGATION | RMNET_INGRESS_MAP_CKSUMV5;
 const IFA_ADDRESS: u16 = 1;
 const IFA_LOCAL: u16 = 2;
@@ -399,7 +413,11 @@ pub fn ipa_egress_v2(link: &str) -> Result<u32> {
         // V2 message, and both live until the call returns.
         let answered = unsafe { libc::ioctl(fd.as_raw_fd(), IPA_IOCTL_V2 as _, &mut request as *mut libc::ifreq) };
         if answered == 0 {
-            return Ok(params[0].pipe_setup_status);
+            let status = params[0].pipe_setup_status;
+            log(&format!(
+                "rmnet: egress: the V2 request ({IPA_IOCTL_V2:#06x}) ran, pipe status {status}"
+            ));
+            return Ok(status);
         }
         let error = std::io::Error::last_os_error();
         refused.push(format!("{} ({error})", via.named()));
@@ -407,7 +425,10 @@ pub fn ipa_egress_v2(link: &str) -> Result<u32> {
         // Fall back to the older aggregation request the AERA dial used:
         // op 6 with the uplink format word, which this driver does answer.
         if error.raw_os_error() == Some(libc::ENOTTY) {
-            let answer = ipa(link, [IPA_AGGREGATION, 0x1e, 0, 0, 0, 0])?;
+            log(&format!(
+                "rmnet: egress: the V2 request ({IPA_IOCTL_V2:#06x}) is not on this kernel, falling back to the old aggregation request"
+            ));
+            let answer = ipa(link, [IPA_AGGREGATION, EGRESS_FORMAT, 0, 0, 0, 0])?;
             return Ok(if answer.already { PIPE_EXISTS } else { PIPE_SUCCESS });
         }
     }

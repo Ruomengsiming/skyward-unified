@@ -43,8 +43,10 @@ const IPA_DEVICE: &str = "/dev/ipa";
 /// folded from, so that a kernel whose numbering moved is found by reading
 /// this rather than by watching a call lose its downlink.
 const IPA_IOC_ADD_FLT_RULE: u64 = 0xc008_cf04; // _IOWR(0xcf, 4, struct ipa_ioc_add_flt_rule *)
+const IPA_IOC_ADD_FLT_RULE_V2: u64 = 0xc008_cf47; // _IOWR(0xcf, 71, struct ipa_ioc_add_flt_rule_v2 *)
 const IPA_IOC_DEL_FLT_RULE: u64 = 0xc008_cf05; // _IOWR(0xcf, 5, struct ipa_ioc_del_flt_rule *)
 const IPA_IOC_ADD_RT_RULE: u64 = 0xc008_cf02; // _IOWR(0xcf, 2, struct ipa_ioc_add_rt_rule *)
+const IPA_IOC_ADD_RT_RULE_V2: u64 = 0xc008_cf43; // _IOWR(0xcf, 67, struct ipa_ioc_add_rt_rule_v2 *)
 const IPA_IOC_GET_RT_TBL: u64 = 0xc008_cf0d; // _IOWR(0xcf, 13, struct ipa_ioc_get_rt_tbl *)
 const IPA_IOC_PUT_RT_TBL: u64 = 0x4004_cf0e; // _IOW(0xcf, 14, uint32_t)
 const IPA_IOC_QUERY_EP_MAPPING: u64 = 0x8004_cf21; // _IOR(0xcf, 33, uint32_t)
@@ -116,7 +118,13 @@ const PM_STATS: &str = "/sys/kernel/debug/ipa/pm_stats";
 /// The header the driver inserts on the downlink, by the name it registers it
 /// under. A routing rule names its handle, and a rule naming none asks for a
 /// packet with no header at all, which the link's own rmnet cannot read.
-const QMAP_HDR: &str = "ipa_qmap_hdr";
+///
+/// The per-mux QMAP header the rmnet driver demuxes on: the kernel creates
+/// `dmux_hdr_v4_<mux_id>` in ipa3_wwan_register_to_ipa() and the routing
+/// rule must name that header, not the default `ipa_qmap_hdr` (whose mux_id
+/// is 0 and would demux to a channel that does not exist). The rmnet link
+/// here is always mux 1.
+const QMAP_HDR: &str = "dmux_hdr_v4_1";
 
 /// The pipe the modem's downlink arrives on.
 ///
@@ -282,9 +290,11 @@ fn route_to(ipa: &Ipa) -> Result<String> {
                 client(built)
             )
         }),
-        None => Ok(format!(
-            "no routing rule of this run's own: {PM_STATS} names neither of the downlink's two clients, so the table is left as the kernel built it"
-        )),
+        None => add_catch_all(ipa, APPS_WAN_CONS).map(|line| {
+            format!(
+                "{PM_STATS} names neither of the downlink's two clients (debugfs unavailable), so a catch-all is put in front of the kernel's own rules: {line}"
+            )
+        }),
     }
 }
 
@@ -461,6 +471,85 @@ struct AddFltRule {
     rules: [FltRuleAdd; 1],
 }
 
+/// `struct ipa_flt_rule_v2`, the V2 filtering rule: the V1 fields plus
+/// three the hardware counters and coalescing need. The V2 add message
+/// carries `flt_rule_size`, so a kernel whose `ipa_rule_attrib` or
+/// `ipa_ipfltri_rule_eq` is a different size than this build assumed still
+/// finds `flt_rule_hdl` and `status` at their fixed places at the head
+/// of `ipa_flt_rule_add_v2`.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct FltRuleV2 {
+    retain_hdr: u8,
+    to_uc: u8,
+    action: u32,
+    rt_tbl_hdl: u32,
+    attrib: Attrib,
+    eq_attrib: EqAttrib,
+    rt_tbl_idx: u32,
+    eq_attrib_type: u8,
+    max_prio: u8,
+    hashable: u8,
+    rule_id: u16,
+    set_metadata: u8,
+    pdn_idx: u8,
+    enable_stats: u8,
+    cnt_idx: u8,
+    close_aggr_irq_mod: u8,
+}
+
+impl FltRuleV2 {
+    fn catch_all_with(action: u32, rt_tbl_hdl: u32) -> Self {
+        Self {
+            retain_hdr: 0,
+            to_uc: 0,
+            action,
+            rt_tbl_hdl,
+            attrib: Attrib { words: [0; 38] },
+            eq_attrib: EqAttrib { words: [0; 46] },
+            rt_tbl_idx: 0,
+            eq_attrib_type: 0,
+            max_prio: 0,
+            hashable: 0,
+            rule_id: 0,
+            set_metadata: 0,
+            pdn_idx: 0,
+            enable_stats: 0,
+            cnt_idx: 0,
+            close_aggr_irq_mod: 0,
+        }
+    }
+}
+
+/// `struct ipa_flt_rule_add_v2`: the output fields sit at the head of the
+/// message, at offsets that do not move when the rule body changes size.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct FltRuleAddV2 {
+    at_rear: u8,
+    flt_rule_hdl: u32,
+    status: i32,
+    rule: FltRuleV2,
+}
+
+/// `struct ipa_ioc_add_flt_rule_v2`: the V2 add message. Unlike V1 the
+/// rules sit behind a pointer, and `flt_rule_size` tells the kernel how far
+/// apart they are.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct AddFltRuleV2 {
+    commit: u8,
+    ip: u32,
+    ep: u32,
+    global: u8,
+    num_rules: u8,
+    flt_rule_size: u32,
+    reserved1: u32,
+    reserved2: u16,
+    reserved3: u8,
+    rules: u64,
+}
+
 /// `struct ipa_rt_rule`, field for field.
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -494,6 +583,51 @@ struct AddRtRule {
     name: [u8; IPA_RESOURCE_NAME_MAX],
     num_rules: u8,
     rules: [RtRuleAdd; 1],
+}
+
+/// `struct ipa_rt_rule_v2`, the V2 routing rule: the V1 fields plus three
+/// the hardware counters and coalescing need.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct RtRuleV2 {
+    dst: u32,
+    hdr_hdl: u32,
+    hdr_proc_ctx_hdl: u32,
+    attrib: Attrib,
+    max_prio: u8,
+    hashable: u8,
+    retain_hdr: u8,
+    coalesce: u8,
+    enable_stats: u8,
+    cnt_idx: u8,
+    close_aggr_irq_mod: u8,
+}
+
+/// `struct ipa_rt_rule_add_v2`: output fields at the head, at offsets that
+/// do not move when the rule body changes size.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct RtRuleAddV2 {
+    at_rear: u8,
+    rt_rule_hdl: u32,
+    status: i32,
+    rule: RtRuleV2,
+}
+
+/// `struct ipa_ioc_add_rt_rule_v2`: the V2 routing add message. The rules
+/// sit behind a pointer, and `rule_add_size` tells the kernel how far apart
+/// they are.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct AddRtRuleV2 {
+    commit: u8,
+    ip: u32,
+    name: [u8; IPA_RESOURCE_NAME_MAX],
+    num_rules: u8,
+    rule_add_size: u32,
+    reserved1: u32,
+    reserved2: u8,
+    rules: u64,
 }
 
 /// `struct ipa_flt_rule_del`, field for field.
@@ -747,7 +881,8 @@ impl Ipa {
     /// a return value of zero behind it. So the status is read, and a rule
     /// with no handle is a rule that is not there.
     pub fn add_flt(&self, ip: u32, ep: u32, rt_tbl_hdl: u32) -> Result<u32> {
-        self.try_add_flt(ip, ep, IPA_PASS_TO_ROUTING, rt_tbl_hdl)
+        self.try_add_flt_v2(ip, ep, IPA_PASS_TO_ROUTING, rt_tbl_hdl)
+            .or_else(|_| self.try_add_flt(ip, ep, IPA_PASS_TO_ROUTING, rt_tbl_hdl))
             .map_err(|refused| anyhow!("the {} rule for pipe {ep} {}", family(ip), refused.said))
     }
 
@@ -755,7 +890,8 @@ impl Ipa {
     /// exception path needs no table and hands the packet to the endpoint's
     /// own output pipe.
     pub fn add_flt_action(&self, ip: u32, ep: u32, action: u32, rt_tbl_hdl: u32) -> Result<u32> {
-        self.try_add_flt(ip, ep, action, rt_tbl_hdl)
+        self.try_add_flt_v2(ip, ep, action, rt_tbl_hdl)
+            .or_else(|_| self.try_add_flt(ip, ep, action, rt_tbl_hdl))
             .map_err(|refused| anyhow!("the {} rule for pipe {ep} {}", family(ip), refused.said))
     }
 
@@ -816,6 +952,66 @@ impl Ipa {
         Ok(rule.flt_rule_hdl)
     }
 
+    /// The same add through the V2 message, whose output fields sit at a
+    /// fixed place at the head of each rule entry. A kernel whose
+    /// `ipa_rule_attrib` or `ipa_ipfltri_rule_eq` is a different size than
+    /// this build assumed still finds `flt_rule_hdl` and `status` where they
+    /// belong, because `flt_rule_size` tells it how far apart the entries
+    /// are rather than it working that out from its own idea of the size.
+    fn try_add_flt_v2(&self, ip: u32, ep: u32, action: u32, rt_tbl_hdl: u32) -> std::result::Result<u32, Refused> {
+        let mut rule_add = FltRuleAddV2 {
+            at_rear: 1,
+            flt_rule_hdl: 0,
+            status: 0,
+            rule: FltRuleV2::catch_all_with(action, rt_tbl_hdl),
+        };
+        let mut asked = AddFltRuleV2 {
+            commit: 1,
+            ip,
+            ep,
+            global: 0,
+            num_rules: 1,
+            flt_rule_size: std::mem::size_of::<FltRuleAddV2>() as u32,
+            reserved1: 0,
+            reserved2: 0,
+            reserved3: 0,
+            rules: &mut rule_add as *mut FltRuleAddV2 as u64,
+        };
+        // SAFETY: the request holds a pointer to one rule entry; the kernel
+        // reads and writes that entry in place, and `flt_rule_size` tells it
+        // where the entry ends.
+        let answered = unsafe { libc::ioctl(self.fd.as_raw_fd(), IPA_IOC_ADD_FLT_RULE_V2 as _, &mut asked as *mut AddFltRuleV2) };
+        let error = std::io::Error::last_os_error();
+        if answered < 0 {
+            return Err(Refused {
+                errno: error.raw_os_error(),
+                said: format!(
+                    "was refused: the driver answered {answered}, {error} ({})",
+                    errno(error.raw_os_error())
+                ),
+            });
+        }
+        if asked.num_rules != 1 {
+            return Err(Refused {
+                errno: None,
+                said: format!("was answered with {} rules in place of the one sent", asked.num_rules),
+            });
+        }
+        if rule_add.status != 0 {
+            return Err(Refused {
+                errno: (rule_add.status < 0).then_some(-rule_add.status),
+                said: format!("was not added: its own status is {}", rule_add.status),
+            });
+        }
+        if rule_add.flt_rule_hdl == 0 {
+            return Err(Refused {
+                errno: None,
+                said: String::from("was answered as added but was given no handle"),
+            });
+        }
+        Ok(rule_add.flt_rule_hdl)
+    }
+
     /// Hand every packet of `ip`'s family in `name`'s table to `dst`, ahead of
     /// whatever the table already holds: the driver refuses a rear addition to a
     /// default table, and the rule this run wants is one the table's own do not
@@ -826,6 +1022,12 @@ impl Ipa {
     /// is only readable on this side with the QMAP header in place, so a rule
     /// that routes it carries [`QMAP_HDR`]'s handle and not zero.
     pub fn add_rt(&self, ip: u32, name: &str, dst: u32, hdr: u32) -> Result<u32> {
+        // The V2 message first, and its own refusal is not the answer: a
+        // kernel with no V2 add, or one that will not take this rule, is
+        // asked the V1 way below, which every kernel here has answered.
+        if let Ok(handle) = self.try_add_rt_v2(ip, name, dst, hdr) {
+            return Ok(handle);
+        }
         ensure!(
             name.len() < IPA_RESOURCE_NAME_MAX,
             "{name} is too long a name for a routing table"
@@ -883,6 +1085,77 @@ impl Ipa {
             family(ip)
         );
         Ok(rule.rt_rule_hdl)
+    }
+
+    /// The same add through the V2 message, whose output fields sit at a
+    /// fixed place at the head of each rule entry. A kernel whose
+    /// `ipa_rule_attrib` is a different size than this build assumed still
+    /// finds `rt_rule_hdl` and `status` where they belong.
+    fn try_add_rt_v2(&self, ip: u32, name: &str, dst: u32, hdr: u32) -> Result<u32> {
+        ensure!(
+            name.len() < IPA_RESOURCE_NAME_MAX,
+            "{name} is too long a name for a routing table"
+        );
+        let mut rule_add = RtRuleAddV2 {
+            at_rear: 0,
+            rt_rule_hdl: 0,
+            status: 0,
+            rule: RtRuleV2 {
+                dst,
+                hdr_hdl: hdr,
+                hdr_proc_ctx_hdl: 0,
+                attrib: Attrib { words: [0; 38] },
+                max_prio: 0,
+                hashable: 0,
+                retain_hdr: 0,
+                coalesce: 0,
+                enable_stats: 0,
+                cnt_idx: 0,
+                close_aggr_irq_mod: 0,
+            },
+        };
+        let mut asked = AddRtRuleV2 {
+            commit: 1,
+            ip,
+            name: [0; IPA_RESOURCE_NAME_MAX],
+            num_rules: 1,
+            rule_add_size: std::mem::size_of::<RtRuleAddV2>() as u32,
+            reserved1: 0,
+            reserved2: 0,
+            rules: &mut rule_add as *mut RtRuleAddV2 as u64,
+        };
+        asked.name[..name.len()].copy_from_slice(name.as_bytes());
+        // SAFETY: the request holds a pointer to one rule entry; the kernel
+        // reads and writes that entry in place, and `rule_add_size` tells it
+        // where the entry ends.
+        let answered = unsafe { libc::ioctl(self.fd.as_raw_fd(), IPA_IOC_ADD_RT_RULE_V2 as _, &mut asked as *mut AddRtRuleV2) };
+        let error = std::io::Error::last_os_error();
+        if answered < 0 {
+            bail!(
+                "the {} rule handing everything to client {dst} ({}) in {name} was refused: the driver answered {answered}, {error} ({})",
+                family(ip),
+                client(dst),
+                errno(error.raw_os_error())
+            );
+        }
+        ensure!(
+            asked.num_rules == 1,
+            "the {} rule for {name} was answered with {} rules in place of the one sent",
+            family(ip),
+            asked.num_rules
+        );
+        ensure!(
+            rule_add.status == 0,
+            "the {} rule for {name} was not added: its own status is {}",
+            family(ip),
+            rule_add.status
+        );
+        ensure!(
+            rule_add.rt_rule_hdl != 0,
+            "the {} rule for {name} was answered as added but was given no handle",
+            family(ip)
+        );
+        Ok(rule_add.rt_rule_hdl)
     }
 
     /// Take a rule back out, which is how a run that stopped half way leaves

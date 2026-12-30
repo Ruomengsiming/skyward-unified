@@ -217,6 +217,169 @@ const PORT_ID: u8 = 0x17;
 /// The request that takes the port back. Its own description gives it no
 /// input: the port it closes is the one the mapper holds for this client.
 const CLOSE_PORT: u16 = 0x0021;
+/// The requests [`force_online`] makes of the modem, by the ids its own
+/// service descriptions number them: the operating mode cycles the radio
+/// through low power and back, which restarts its search; the selection
+/// preference names automatic network selection; InitiateAttach asks for
+/// the packet domain to attach now rather than on the modem's own retry
+/// timer. Message 0x004B is not the selection preference on this modem —
+/// it answered a body built for one with a bare failure carrying no code.
+const SET_OPERATING_MODE: u16 = 0x002e;
+const SET_SYSTEM_SELECTION_PREFERENCE: u16 = 0x0033;
+const INITIATE_ATTACH: u16 = 0x0023;
+/// The other requests this run makes, by the ids their own service
+/// descriptions number them, grouped by the service that answers them:
+/// the same id numbers a different message in each service — 0x0024 is
+/// [`GET_SERVING_SYSTEM`] here and [`GET_PACKET_STATISTICS`] there — so
+/// each name is the message and never the bare number.
+// DMS: the mode the modem reports, asked wherever the log says rf=.
+const GET_OPERATING_MODE: u16 = 0x002d;
+// NAS: the look the registration wait makes, the binding of the network
+// to the card, the signal level, and the system info asked for while an
+// attach is being refused.
+const GET_SERVING_SYSTEM: u16 = 0x0024;
+const SET_SUBSCRIPTION: u16 = 0x0045;
+const GET_SIGNAL_INFO: u16 = 0x004f;
+/// NAS GetSysInfo: no request body; asked while the registration wait
+/// goes on, to read the reject cause when the modem's attach is refused.
+const NAS_GET_SYSTEM_INFO: u16 = 0x004d;
+// WDS: the data-service binding either way, the profile walk that finds
+// the APN, the call itself and what it is dialled with.
+const SET_DATA_SERVICE: u16 = 0x00af;
+const GET_DATA_SERVICE: u16 = 0x00b0;
+const GET_DEFAULT_SETTINGS: u16 = 0x002c;
+const GET_PROFILE_LIST: u16 = 0x002a;
+const GET_PROFILE_SETTINGS: u16 = 0x002b;
+const START_NETWORK_INTERFACE: u16 = 0x0020;
+const GET_PACKET_SERVICE_STATUS: u16 = 0x0022;
+const GET_PACKET_STATISTICS: u16 = 0x0024;
+const BIND_MUX_DATA_PORT: u16 = 0x00a2;
+const SET_IP_FAMILY: u16 = 0x004d;
+const GET_RUNTIME_SETTINGS: u16 = 0x002d;
+// UIM: the cards, and the PIN offered once. WDA: the format pair. DPM:
+// the open — the close is [`CLOSE_PORT`].
+const GET_CARD_STATUS: u16 = 0x002f;
+const VERIFY_PIN: u16 = 0x0026;
+const SET_DATA_FORMAT: u16 = 0x0020;
+const GET_DATA_FORMAT: u16 = 0x0021;
+const OPEN_DATA_PORT: u16 = 0x0020;
+/// The tag SetOperatingMode's body carries the mode under.
+const OPERATING_MODE: u8 = 0x01;
+/// The modes SetOperatingMode takes. Only leaving online and coming back
+/// restarts the search; a modem left online scans nothing new.
+const MODE_LOW_POWER: u8 = 0x01;
+const MODE_ONLINE: u8 = 0x00;
+/// The tag SetSystemSelectionPreference carries the network selection
+/// under, and the five bytes automatic selection is: the mode byte, then
+/// mcc and mnc as little-endian u16s — a struct and not a bare enum, of
+/// which a one-byte value is answered QMI_ERR_1 (malformed message).
+const NET_SEL_PREF: u8 = 0x16;
+const NET_SEL_AUTOMATIC: [u8; 5] = [0; 5];
+/// The tag for how long a preference lasts, and the duration that applies
+/// until the next power cycle: the choice is not written to the modem's
+/// storage.
+const CHANGE_DURATION: u8 = 0x17;
+const UNTIL_POWER_CYCLE: u8 = 0x00;
+/// The tag InitiateAttach carries its direction under, and the direction
+/// that attaches: 0x01 is PS attach, where the service-domain TLV on the
+/// selection preference was refused by this firmware.
+const PS_ATTACH_ACTION: u8 = 0x10;
+const PS_ATTACH: u8 = 0x01;
+/// The tags the other requests carry their fields under, named for the
+/// field and read only in the message named beside it: a tag numbers
+/// anew in every service's own description, so 0x01 of one message is
+/// never taken for the 0x01 of another.
+// UIM GetCardStatus's reply: the cards' records.
+const CARD_STATUS: u8 = 0x10;
+// UIM Verify PIN: the card's session — with [`NO_APPLICATION`] as no
+// application named behind it — then the PIN's digits; the reply carries
+// the tries the card has left under a 0x02 of its own.
+const PIN_SESSION: u8 = 0x01;
+const NO_APPLICATION: u8 = 0;
+const PIN_VALUE: u8 = 0x02;
+const TRIES_LEFT: u8 = 0x02;
+// NAS GetServingSystem's reply: the serving system itself, then the PLMN
+// bytes; SetSubscription's body: the subscription to bind to. ABSENT is
+// what a serving-system field the reply leaves out reads as, so an
+// absent byte is not read as zero.
+const SERVING_SYSTEM: u8 = 0x01;
+const PLMN: u8 = 0x02;
+const SUBSCRIPTION: u8 = 0x01;
+const ABSENT: u8 = 0xff;
+// WDS SetDataService's body and GetDataService's reply: the data service
+// to set, and the one in force.
+const DATA_SERVICE_SET: u8 = 0x01;
+const DATA_SERVICE_GET: u8 = 0x10;
+// The profile walk: the type GetDefaultSettings and GetProfileList are
+// asked by, the list the latter answers with, the type-and-index
+// GetProfileSettings is read by, and the APN name those replies and the
+// start of the call all carry.
+const DEFAULT_SETTINGS_TYPE: u8 = 0x01;
+const PROFILE_LIST_TYPE: u8 = 0x10;
+const PROFILE_LIST: u8 = 0x01;
+const PROFILE_REF: u8 = 0x01;
+const APN: u8 = 0x14;
+// StartNetworkInterface: the IP family preference, the handle it answers
+// with, and — where it fails — the call's end reason and its verbose twin.
+const IP_FAMILY_PREF: u8 = 0x19;
+const CALL_HANDLE: u8 = 0x01;
+const CALL_END_REASON: u8 = 0x10;
+const CALL_END_REASON_VERBOSE: u8 = 0x11;
+// GetPacketServiceStatus's reply: the call's connection state.
+const CONNECTION_STATUS: u8 = 0x01;
+// GetPacketStatistics: the mask of counters wanted, then the counters its
+// reply gives — the packets and bytes of this call, and the bytes of the
+// call the modem last had.
+const COUNTERS_WANTED: u8 = 0x01;
+const TX_PACKETS: u8 = 0x10;
+const RX_PACKETS: u8 = 0x11;
+const TX_BYTES: u8 = 0x19;
+const RX_BYTES: u8 = 0x1a;
+const TX_BYTES_LAST: u8 = 0x1b;
+const RX_BYTES_LAST: u8 = 0x1c;
+// WDA SetDataFormat, and GetDataFormat's reply where the same tags number
+// the same fields: the QoS format, the link layer protocol, the
+// aggregation protocol and its datagram/size cap each way, and the
+// endpoint the format is set for.
+const QOS_FORMAT: u8 = 0x10;
+const LINK_LAYER_PROTOCOL: u8 = 0x11;
+const UPLINK_AGG_PROTOCOL: u8 = 0x12;
+const DOWNLINK_AGG_PROTOCOL: u8 = 0x13;
+const DOWNLINK_AGG_MAX_DATAGRAMS: u8 = 0x15;
+const DOWNLINK_AGG_MAX_SIZE: u8 = 0x16;
+const FORMAT_ENDPOINT: u8 = 0x17;
+const UPLINK_AGG_MAX_DATAGRAMS: u8 = 0x1b;
+const UPLINK_AGG_MAX_SIZE: u8 = 0x1c;
+// WDS BindMuxDataPort: the endpoint's type and number, then the mux
+// ([`MUX_ID`] itself) the call rides. SetIPFamily's body: the family.
+// GetRuntimeSettings' body: the mask of settings wanted
+// ([`REQUESTED_SETTINGS`] itself).
+const ENDPOINT_INFO: u8 = 0x10;
+const MUX_ID_TAG: u8 = 0x11;
+const IP_FAMILY: u8 = 0x01;
+const WANTED_SETTINGS: u8 = 0x10;
+/// The values those bodies hold: no QoS format, raw-ip as the link layer
+/// ([`IPV4`] is the family), and the aggregation protocol each direction
+/// speaks. The two directions differ: the modem writes the downlink's
+/// per-packet headers in QMAPv5 — the eight-byte MAP-plus-checksum form
+/// the ingress flags parse — while this side's egress runs with no
+/// checksum flag this kernel's UAPI even has (its rmnet flags stop at
+/// CKSUMV4), so the uplink frames are plain four-byte MAP. Which protocol
+/// the modem is *told* for that direction is the configuration's
+/// `ul_agg_protocol`: 5 (QMAP) where the frames really are plain MAP, as
+/// on odin, and 9 (QMAPv5) where they are not — which is what a
+/// configuration that names none gets. Declaring QMAPv5 uplink while
+/// sending plain MAP is what a modem parses and drops: every frame,
+/// bearer counters at zero.
+const QOS_OFF: u8 = 0x00;
+const RAW_IP: u32 = 2;
+const QMAPV5: u32 = 9;
+/// How long the modem is given to settle in low power before it is
+/// brought back online, how long a set the driver answers NOT_READY is
+/// waited out, and how many sets are tried before the cycle gives up.
+const MODE_SETTLE: Duration = Duration::from_secs(2);
+const MODE_RETRY_PAUSE: Duration = Duration::from_secs(1);
+const MODE_SET_ATTEMPTS: u32 = 5;
 /// The two format bitmaps the channel is programmed with, and the most an
 /// aggregation carries. They are RMNET's own bitmaps and not counts:
 /// `RMNET_IOCTL_SET_EGRESS_DATA_FORMAT` takes the uplink one and
@@ -457,7 +620,7 @@ fn connect(
     // a reconnect that skips it leaves the channel below programming a mux no
     // call bound. Any of them failing ends the run here, before the call.
     step("data-port", || data_port(&services, &channel))?;
-    step("format", || data_format(&services, &channel))?;
+    step("format", || data_format(&services, &channel, modem))?;
     step("bind", || bind_mux(&services, &channel))?;
     step("family", || ip_family(&services))?;
     let call = step("call", || start_call(&services, &apn))?;
@@ -2675,8 +2838,8 @@ fn cards_said(cards: &[Card]) -> String {
 fn card_status(services: &Services) -> Result<Vec<Card>> {
     let uim = services.endpoint(service::UIM)?;
     let mut c = services.client();
-    let reply = ask(&mut c, uim, 0x002f, &[], REPLY).context("UIM GetCardStatus")?;
-    let status = field(&reply, 0x10).ok_or_else(|| anyhow!("UIM named no card status"))?;
+    let reply = ask(&mut c, uim, GET_CARD_STATUS, &[], REPLY).context("UIM GetCardStatus")?;
+    let status = field(&reply, CARD_STATUS).ok_or_else(|| anyhow!("UIM named no card status"))?;
     cards(&status)
 }
 
@@ -2701,15 +2864,15 @@ fn unlock(services: &Services, card: &Card, pin: &Pin) -> Result<u8> {
     // and the second the PIN: PIN1 of a USIM (3) or of a SIM (1), then its
     // length and its digits.
     let mut body = Vec::new();
-    tlv(&mut body, 0x01, &[if card.slot == 1 { SESSION_FIRST_CARD } else { SESSION_SECOND_CARD }, 0]);
+    tlv(&mut body, PIN_SESSION, &[if card.slot == 1 { SESSION_FIRST_CARD } else { SESSION_SECOND_CARD }, NO_APPLICATION]);
     let mut info = vec![if card.universal { PIN1_UNIVERSAL } else { PIN1 }, pin.digits().len() as u8];
     info.extend_from_slice(pin.digits());
-    tlv(&mut body, 0x02, &info);
+    tlv(&mut body, PIN_VALUE, &info);
     // The request holds the PIN, so what was built of it is overwritten where
     // it lies as soon as the request is sent: no copy of the digits outlives
     // the one write.
     info.fill(0);
-    let sent = c.request(uim, 0x0026, &body, REPLY);
+    let sent = c.request(uim, VERIFY_PIN, &body, REPLY);
     body.fill(0);
     let reply = sent.with_context(|| format!("send 0x0026 to the modem at node {} port {}", uim.node, uim.port))?;
     if qmi::result_ok(&reply) {
@@ -2727,7 +2890,7 @@ fn unlock(services: &Services, card: &Card, pin: &Pin) -> Result<u8> {
 
 /// The tries a card has left, as UIM's own count of them says.
 fn tries_left(reply: &[u8]) -> Option<u8> {
-    field(reply, 0x02).and_then(|v| v.first().copied())
+    field(reply, TRIES_LEFT).and_then(|v| v.first().copied())
 }
 
 /// The tries the card in `slot` has left, as its own status says.
@@ -2885,21 +3048,21 @@ fn online(services: &Services) -> Result<String> {
     let mut c = services.client();
     // Setting the mode restarts the modem's network selection, so a modem
     // this boot already put online is only asked what its mode is.
-    if let Ok(reply) = sent(&mut c, dms, 0x002d, &[], REPLY)
+    if let Ok(reply) = sent(&mut c, dms, GET_OPERATING_MODE, &[], REPLY)
         && said(&reply) == qmi::Outcome::Done
-        && field(qmi::body(&reply), 0x01).map(|mode| mode == [0x00]).unwrap_or(false)
+        && field(qmi::body(&reply), OPERATING_MODE).map(|mode| mode == [MODE_ONLINE]).unwrap_or(false)
     {
         return Ok("the modem is online already".to_string());
     }
     let mut body = Vec::new();
-    tlv(&mut body, 0x01, &[0x00]);
+    tlv(&mut body, OPERATING_MODE, &[MODE_ONLINE]);
     let mut attempt = 0;
     loop {
         attempt += 1;
-        match sent(&mut c, dms, 0x002e, &body, REPLY) {
+        match sent(&mut c, dms, SET_OPERATING_MODE, &body, REPLY) {
             Ok(reply) if said(&reply) == qmi::Outcome::Done => return Ok(format!("the modem is online (after {attempt})")),
-            Ok(reply) if said(&reply) == qmi::Outcome::Refused(Some(NOT_READY)) && attempt < 5 => {
-                std::thread::sleep(Duration::from_secs(1));
+            Ok(reply) if said(&reply) == qmi::Outcome::Refused(Some(NOT_READY)) && attempt < MODE_SET_ATTEMPTS => {
+                std::thread::sleep(MODE_RETRY_PAUSE);
             }
             Ok(reply) => return Err(refused("DMS SetOperatingMode", &reply)),
             Err(e) => return Err(e).context("DMS SetOperatingMode"),
@@ -2926,26 +3089,120 @@ fn force_online(services: &Services) -> Result<String> {
     let mut c = services.client();
     let mut set = |mode: u8, what: &str| -> Result<u32> {
         let mut body = Vec::new();
-        tlv(&mut body, 0x01, &[mode]);
+        tlv(&mut body, OPERATING_MODE, &[mode]);
         let mut attempt = 0;
         loop {
             attempt += 1;
-            match sent(&mut c, dms, 0x002e, &body, REPLY) {
+            match sent(&mut c, dms, SET_OPERATING_MODE, &body, REPLY) {
                 Ok(reply) if said(&reply) == qmi::Outcome::Done => return Ok(attempt),
-                Ok(reply) if said(&reply) == qmi::Outcome::Refused(Some(NOT_READY)) && attempt < 5 => {
-                    std::thread::sleep(Duration::from_secs(1));
+                Ok(reply) if said(&reply) == qmi::Outcome::Refused(Some(NOT_READY)) && attempt < MODE_SET_ATTEMPTS => {
+                    std::thread::sleep(MODE_RETRY_PAUSE);
                 }
                 Ok(reply) => return Err(refused(what, &reply)),
                 Err(e) => return Err(e).context(what.to_string()),
             }
         }
     };
-    set(0x01, "DMS SetOperatingMode(low power)")?;
-    std::thread::sleep(Duration::from_secs(2));
-    let attempt = set(0x00, "DMS SetOperatingMode(online)")?;
+    set(MODE_LOW_POWER, "DMS SetOperatingMode(low power)")?;
+    std::thread::sleep(MODE_SETTLE);
+    let attempt = set(MODE_ONLINE, "DMS SetOperatingMode(online)")?;
+    // After the mode cycle the modem restarts its search on its own, but
+    // on some modems it sits at `searching packet=detached` without ever
+    // attaching. NAS SetSystemSelectionPreference — message
+    // SET_SYSTEM_SELECTION_PREFERENCE, not 0x004B (that id is some other
+    // message on this modem and answered with a bare failure carrying no
+    // code) — with net_sel_pref set to automatic tells it to select a
+    // network and register. change_duration is UNTIL_POWER_CYCLE so the
+    // choice applies until the next restart and is not written to the
+    // modem's storage.
+    let nas = match services.endpoint(service::NAS) {
+        Ok(nas) => nas,
+        Err(_) => return Ok(format!(
+            "the modem was taken to low power and back online (after {attempt}); NAS endpoint unavailable for auto-select"
+        )),
+    };
+    let mut body = Vec::new();
+    tlv(&mut body, NET_SEL_PREF, &NET_SEL_AUTOMATIC);
+    tlv(&mut body, CHANGE_DURATION, &[UNTIL_POWER_CYCLE]);
+    let selected = match sent(&mut c, nas, SET_SYSTEM_SELECTION_PREFERENCE, &body, REPLY) {
+        Ok(reply) => {
+            told_reply("NAS SetSystemSelectionPreference", &reply);
+            if said(&reply) == qmi::Outcome::Done {
+                String::from("automatic network selection was requested")
+            } else {
+                format!(
+                    "automatic network selection was refused ({})",
+                    qmi::verdict(qmi::body(&reply))
+                )
+            }
+        }
+        Err(e) => format!("automatic network selection was not sent ({e:#})"),
+    };
+    // NAS InitiateAttach — the message dedicated to this, used where a
+    // service-domain TLV on the selection preference was refused by
+    // firmware. A modem detached and sitting at `searching` is told to
+    // attach its packet domain now instead of waiting out its own retry
+    // timer.
+    let mut attach = Vec::new();
+    tlv(&mut attach, PS_ATTACH_ACTION, &[PS_ATTACH]);
+    let initiated = match sent(&mut c, nas, INITIATE_ATTACH, &attach, REPLY) {
+        Ok(reply) => {
+            told_reply("NAS InitiateAttach", &reply);
+            if said(&reply) == qmi::Outcome::Done {
+                String::from("and PS attach was initiated")
+            } else {
+                format!("but PS attach was refused ({})", qmi::verdict(qmi::body(&reply)))
+            }
+        }
+        Err(e) => format!("but PS attach was not sent ({e:#})"),
+    };
     Ok(format!(
-        "the modem was taken to low power and back online (after {attempt}), so its network selection starts again"
+        "the modem was taken to low power and back online (after {attempt}), {selected}; {initiated}"
     ))
+}
+
+/// Ask the modem for its system info and say the reply whole.
+///
+/// The registration wait sends this while the modem sits at `searching`
+/// and `detached`: the reply's TLVs carry the reject cause an attach was
+/// refused with, which the serving system's own line does not hold. It is
+/// a reading — a failure here is said in one line and the wait goes on.
+fn log_sys_info(services: &Services) {
+    let nas = match services.endpoint(service::NAS) {
+        Ok(nas) => nas,
+        Err(e) => {
+            told(&format!("NAS GetSysInfo: NAS endpoint unavailable ({e:#})"));
+            return;
+        }
+    };
+    let mut c = services.client();
+    match sent(&mut c, nas, NAS_GET_SYSTEM_INFO, &[], REPLY) {
+        Ok(reply) => told_reply("NAS GetSysInfo", &reply),
+        Err(e) => told(&format!("NAS GetSysInfo: not sent ({e:#})")),
+    }
+}
+
+/// Ask the modem for its serving system and say the reply whole.
+///
+/// The gate reads this reply's first bytes as registration state and
+/// packet attach, while GetSysInfo at the same moments shows a camped
+/// cell with a PS domain and no reject — the two disagreeing is why the
+/// raw bytes are dumped beside it: whether the gate reads what the modem
+/// sent is the question. A failure here is said in one line and the wait
+/// goes on.
+fn log_serving_raw(services: &Services) {
+    let nas = match services.endpoint(service::NAS) {
+        Ok(nas) => nas,
+        Err(e) => {
+            told(&format!("NAS GetServingSystem: NAS endpoint unavailable ({e:#})"));
+            return;
+        }
+    };
+    let mut c = services.client();
+    match sent(&mut c, nas, GET_SERVING_SYSTEM, &[], REPLY) {
+        Ok(reply) => told_reply("NAS GetServingSystem", &reply),
+        Err(e) => told(&format!("NAS GetServingSystem: not sent ({e:#})")),
+    }
 }
 
 /// Name the card the call is for.
@@ -2956,16 +3213,27 @@ fn bind(services: &Services, subscription: u32) -> Result<String> {
     ensure!(subscription == 1 || subscription == 2, "{subscription} is not a card's subscription");
     let (wds, nas) = (services.endpoint(service::WDS)?, services.endpoint(service::NAS)?);
     let mut c = services.client();
+    // Read the current binding first: WDS SetDataService resets the PS
+    // domain, so re-binding an already-bound subscription leaves it
+    // detached and the registration wait has to recover from that.
+    // (2026-12-30: this was the reason a second dial never registered.)
+    let before = ask(&mut c, wds, GET_DATA_SERVICE, &[], REPLY).context("WDS GetDataService")?;
+    let already = field(&before, DATA_SERVICE_GET).and_then(|v| <[u8; 4]>::try_from(&v[..4.min(v.len())]).ok()).map(u32::from_le_bytes);
+    if already != Some(subscription) {
+        let mut body = Vec::new();
+        tlv(&mut body, DATA_SERVICE_SET, &subscription.to_le_bytes());
+        ask(&mut c, wds, SET_DATA_SERVICE, &body, REPLY).context("WDS SetDataService")?;
+        let bound = ask(&mut c, wds, GET_DATA_SERVICE, &[], REPLY).context("WDS GetDataService")?;
+        let selected = field(&bound, DATA_SERVICE_GET).and_then(|v| <[u8; 4]>::try_from(&v[..4.min(v.len())]).ok()).map(u32::from_le_bytes);
+        ensure!(selected == Some(subscription), "the modem bound the data path to {selected:?}, not {subscription}");
+    }
     let mut body = Vec::new();
-    tlv(&mut body, 0x01, &subscription.to_le_bytes());
-    ask(&mut c, wds, 0x00af, &body, REPLY).context("WDS SetDataService")?;
-    let bound = ask(&mut c, wds, 0x00b0, &[], REPLY).context("WDS GetDataService")?;
-    let selected = field(&bound, 0x10).and_then(|v| <[u8; 4]>::try_from(&v[..4.min(v.len())]).ok()).map(u32::from_le_bytes);
-    ensure!(selected == Some(subscription), "the modem bound the data path to {selected:?}, not {subscription}");
-    let mut body = Vec::new();
-    tlv(&mut body, 0x01, &[(subscription - 1) as u8]);
-    ask(&mut c, nas, 0x0045, &body, REPLY).context("NAS SetSubscription")?;
-    Ok(format!("the data path and the network are both bound to subscription {subscription}"))
+    tlv(&mut body, SUBSCRIPTION, &[(subscription - 1) as u8]);
+    ask(&mut c, nas, SET_SUBSCRIPTION, &body, REPLY).context("NAS SetSubscription")?;
+    Ok(format!(
+        "the data path and the network are both bound to subscription {subscription}{}",
+        if already == Some(subscription) { " (data path was already bound, not re-set)" } else { "" }
+    ))
 }
 
 /// Wait for the modem to be registered and attached, saying what it reports
@@ -3024,6 +3292,15 @@ fn registration(services: &mut Services, modem: &Modem, budget: Duration) -> Res
         if found {
             return Ok(format!("{last}; waited {} s, restarted {} time(s) after SSR", wait.started.elapsed().as_secs(), wait.restarts));
         }
+        // The first look says what the modem's own system info holds while
+        // the wait starts: the reject cause an attach was refused with is
+        // there, and the serving system's line does not carry it. The raw
+        // serving system goes beside it so the gate's own reading can be
+        // checked against the bytes it came from.
+        if wait.looked == 1 {
+            log_sys_info(services);
+            log_serving_raw(services);
+        }
         // What the line carries of the modem, the card and its radio mode, so
         // that a wait that ends in `radio=none` says whether the modem was
         // online at all and whether its card was ever read.
@@ -3042,14 +3319,27 @@ fn registration(services: &mut Services, modem: &Modem, budget: Duration) -> Res
         // the mode is set again rather than only asked for.
         // A modem with a radio and the packet domain attached is still
         // finding its network — cycling the mode then only drops the attach.
-        if !forced && wait.looked == FORCE_ONLINE_AFTER && last.contains("radio=none") {
+        // A modem stuck at `packet=detached` with a radio has lost its PS
+        // domain and will not regain it while left online: the mode cycle
+        // is what restarts the search. (2026-12-30: the old guard was
+        // `radio=none` only, which never fires in the common stuck state
+        // `searching packet=detached` — the wait ran out every time.)
+        if !forced && wait.looked == FORCE_ONLINE_AFTER
+            && (last.contains("radio=none") || last.contains("packet=detached"))
+        {
             forced = true;
             match force_online(services) {
-                Ok(said) => told(&format!("registration: {said}")),
+                Ok(said) => {
+                    told(&format!("registration: {said}"));
+                    log_sys_info(services);
+                    log_serving_raw(services);
+                }
                 Err(e) => told(&format!("registration: setting the mode again failed: {e:#}")),
             }
         }
         if Instant::now() >= wait.until {
+            log_sys_info(services);
+            log_serving_raw(services);
             let seen = format!("{} looks, {} restarts after SSR", wait.looked, wait.restarts);
             return Err(anyhow!(
                 "the modem is not registered with its packet domain attached in {} s ({seen}), so no data call is started: {last}; rf={}; card={}",
@@ -3169,7 +3459,7 @@ fn subsystem_state(at: Option<&Path>) -> Option<String> {
 /// The answer is whether it says registered and attached, what one line of the
 /// log carries of it, and the whole of what the modem said.
 fn ask_serving(c: &mut Client<'_>, nas: Endpoint) -> Result<(bool, String, String)> {
-    let reply = match sent(c, nas, 0x0024, &[], REPLY) {
+    let reply = match sent(c, nas, GET_SERVING_SYSTEM, &[], REPLY) {
         Ok(reply) => reply,
         // A look that goes unanswered says nothing of the modem's own state,
         // so it is waited through as well: whether the modem ever answers is
@@ -3184,7 +3474,7 @@ fn ask_serving(c: &mut Client<'_>, nas: Endpoint) -> Result<(bool, String, Strin
     let body = qmi::body(&reply);
     match said(&reply) {
         qmi::Outcome::Done => {
-            let system = field(body, 0x01).unwrap_or_default();
+            let system = field(body, SERVING_SYSTEM).unwrap_or_default();
             let last = serving(&system);
             if registered(&system) {
                 return Ok((true, last.clone(), last));
@@ -3205,7 +3495,7 @@ fn ask_serving(c: &mut Client<'_>, nas: Endpoint) -> Result<(bool, String, Strin
         // reply holds a serving system, that is what the modem says of itself
         // and it is read as it is: a modem saying searching and detached is
         // the state this wait is for, not a reason to stop.
-        qmi::Outcome::NoResult => match field(body, 0x01) {
+        qmi::Outcome::NoResult => match field(body, SERVING_SYSTEM) {
             Some(system) if serving_system(&system) => Ok((false, gate(&system), serving(&system))),
             _ => Err(refused("NAS GetServingSystem", &reply)),
         },
@@ -3222,8 +3512,8 @@ fn operating_mode(services: &Services) -> String {
         Err(e) => return format!("unreadable ({e:#})"),
     };
     let mut c = services.client();
-    match sent(&mut c, dms, 0x002d, &[], REPLY) {
-        Ok(reply) if said(&reply) == qmi::Outcome::Done => match field(qmi::body(&reply), 0x01).and_then(|mode| mode.first().copied()) {
+    match sent(&mut c, dms, GET_OPERATING_MODE, &[], REPLY) {
+        Ok(reply) if said(&reply) == qmi::Outcome::Done => match field(qmi::body(&reply), OPERATING_MODE).and_then(|mode| mode.first().copied()) {
             Some(mode) => mode_name(mode).to_string(),
             None => String::from("unnamed"),
         },
@@ -3273,8 +3563,8 @@ fn serving_system(system: &[u8]) -> bool {
 /// The two fields the gate reads, on one line: what each look says while the
 /// wait goes on, and nothing else of the serving system.
 fn gate(system: &[u8]) -> String {
-    let state = system.first().copied().unwrap_or(0xff);
-    let packet = system.get(2).copied().unwrap_or(0xff);
+    let state = system.first().copied().unwrap_or(ABSENT);
+    let packet = system.get(2).copied().unwrap_or(ABSENT);
     format!("registration={} packet={}", registration_name(state), attach_name(packet))
 }
 
@@ -3293,8 +3583,8 @@ fn registered(system: &[u8]) -> bool {
 
 /// The serving system's fields on one line, as the modem gave them.
 fn serving(system: &[u8]) -> String {
-    let state = system.first().copied().unwrap_or(0xff);
-    let packet = system.get(2).copied().unwrap_or(0xff);
+    let state = system.first().copied().unwrap_or(ABSENT);
+    let packet = system.get(2).copied().unwrap_or(ABSENT);
     let radios = system
         .get(4)
         .map(|count| system.get(5..5 + *count as usize).unwrap_or(&[]))
@@ -3362,11 +3652,11 @@ fn resolve_apn(services: &Services) -> Result<String> {
         let label = if attempt == 0 {
             String::from("0x002c without a profile type")
         } else {
-            tlv(&mut body, 0x01, &[attempt - 1]);
+            tlv(&mut body, DEFAULT_SETTINGS_TYPE, &[attempt - 1]);
             format!("0x002c profile type {}", attempt - 1)
         };
-        match c.request(wds, 0x002c, &body, REPLY) {
-            Ok(reply) if qmi::result_ok(&reply) => match field(&reply, 0x14).map(|v| candidate(&v)) {
+        match c.request(wds, GET_DEFAULT_SETTINGS, &body, REPLY) {
+            Ok(reply) if qmi::result_ok(&reply) => match field(&reply, APN).map(|v| candidate(&v)) {
                 Some(Ok(apn)) => return Ok(with_skipped(&apn, &label, &skipped)),
                 Some(Err(why)) => skipped.push(format!("{label} ({why})")),
                 None => skipped.push(format!("{label} (no APN name)")),
@@ -3379,13 +3669,13 @@ fn resolve_apn(services: &Services) -> Result<String> {
     // read back by the type and index that list gives.
     for ptype in [1u8, 0u8] {
         let mut body = Vec::new();
-        tlv(&mut body, 0x10, &[ptype]);
-        let Ok(list) = c.request(wds, 0x002a, &body, REPLY) else { continue };
+        tlv(&mut body, PROFILE_LIST_TYPE, &[ptype]);
+        let Ok(list) = c.request(wds, GET_PROFILE_LIST, &body, REPLY) else { continue };
         if !qmi::result_ok(&list) {
             skipped.push(format!("0x002a profile type {ptype} ({})", qmi::verdict(&list)));
             continue;
         }
-        for (kind, index, named) in profiles(&field(&list, 0x01).unwrap_or_default()) {
+        for (kind, index, named) in profiles(&field(&list, PROFILE_LIST).unwrap_or_default()) {
             // A profile the store names for IMS, MMS, XCAP or SOS carries no
             // internet traffic, and asking for it would only waste a call.
             if let Err(why) = candidate(named.as_bytes()) {
@@ -3393,13 +3683,13 @@ fn resolve_apn(services: &Services) -> Result<String> {
                 continue;
             }
             let mut request = Vec::new();
-            tlv(&mut request, 0x01, &[kind, index]);
-            let Ok(reply) = c.request(wds, 0x002b, &request, REPLY) else { continue };
+            tlv(&mut request, PROFILE_REF, &[kind, index]);
+            let Ok(reply) = c.request(wds, GET_PROFILE_SETTINGS, &request, REPLY) else { continue };
             if !qmi::result_ok(&reply) {
                 skipped.push(format!("0x002b type {kind} index {index} ({})", qmi::verdict(&reply)));
                 continue;
             }
-            match field(&reply, 0x14).map(|v| candidate(&v)) {
+            match field(&reply, APN).map(|v| candidate(&v)) {
                 Some(Ok(apn)) => return Ok(with_skipped(&apn, &format!("0x002b type {kind} index {index}"), &skipped)),
                 Some(Err(why)) => skipped.push(format!("0x002b type {kind} index {index} ({why})")),
                 None => skipped.push(format!("0x002b type {kind} index {index} (no APN name)")),
@@ -3477,9 +3767,9 @@ fn start_call(services: &Services, apn: &str) -> Result<String> {
     let wds = services.endpoint(service::WDS)?;
     let mut c = services.client();
     let mut body = Vec::new();
-    tlv(&mut body, 0x14, apn.as_bytes());
-    tlv(&mut body, 0x19, &[0x04]);
-    let reply = sent(&mut c, wds, 0x0020, &body, CALL).context("WDS StartNetworkInterface")?;
+    tlv(&mut body, APN, apn.as_bytes());
+    tlv(&mut body, IP_FAMILY_PREF, &[IPV4]);
+    let reply = sent(&mut c, wds, START_NETWORK_INTERFACE, &body, CALL).context("WDS StartNetworkInterface")?;
     let held = qmi::body(&reply);
     if said(&reply) != qmi::Outcome::Done {
         // The modem says why in its own TLVs, not in the result code: 0x10 is
@@ -3489,12 +3779,12 @@ fn start_call(services: &Services, apn: &str) -> Result<String> {
         bail!(
             "the modem did not start the {apn} call: {} (call-end reason {}, verbose {}), {}",
             qmi::verdict(held),
-            reason(0x10),
-            reason(0x11),
+            reason(CALL_END_REASON),
+            reason(CALL_END_REASON_VERBOSE),
             qmi::described(&reply)
         );
     }
-    let handle = field(held, 0x01).ok_or_else(|| anyhow!("the modem started the call and named no handle"))?;
+    let handle = field(held, CALL_HANDLE).ok_or_else(|| anyhow!("the modem started the call and named no handle"))?;
     Ok(format!("the {apn} call is up, handle {}", hex::encode(&handle)))
 }
 
@@ -3502,8 +3792,8 @@ fn start_call(services: &Services, apn: &str) -> Result<String> {
 fn call_state(services: &Services) -> Result<String> {
     let wds = services.endpoint(service::WDS)?;
     let mut c = services.client();
-    let reply = ask(&mut c, wds, 0x0022, &[], REPLY).context("WDS GetPacketServiceStatus")?;
-    let state = field(&reply, 0x01).and_then(|v| v.first().copied());
+    let reply = ask(&mut c, wds, GET_PACKET_SERVICE_STATUS, &[], REPLY).context("WDS GetPacketServiceStatus")?;
+    let state = field(&reply, CONNECTION_STATUS).and_then(|v| v.first().copied());
     let said = match state {
         Some(0x01) => "disconnected",
         Some(0x02) => "connected",
@@ -3526,8 +3816,8 @@ fn bearer_stats(services: &Services) -> Result<String> {
     let wds = services.endpoint(service::WDS)?;
     let mut c = services.client();
     let mut body = Vec::new();
-    tlv(&mut body, 0x01, &COUNTERS.to_le_bytes());
-    let reply = sent(&mut c, wds, 0x0024, &body, REPLY).context("WDS GetPacketStatistics")?;
+    tlv(&mut body, COUNTERS_WANTED, &COUNTERS.to_le_bytes());
+    let reply = sent(&mut c, wds, GET_PACKET_STATISTICS, &body, REPLY).context("WDS GetPacketStatistics")?;
     let held = qmi::body(&reply);
     let counted = |tag: u8| counter(held, tag).map_or_else(|| String::from("none"), |n| n.to_string());
     // A client that holds no call of its own is refused, and given the
@@ -3536,16 +3826,16 @@ fn bearer_stats(services: &Services) -> Result<String> {
     Ok(match said(&reply) {
         qmi::Outcome::Done => format!(
             "the modem counts rx_bytes {} in rx_packets {}, tx_bytes {} in tx_packets {}",
-            counted(0x1a),
-            counted(0x11),
-            counted(0x19),
-            counted(0x10)
+            counted(RX_BYTES),
+            counted(RX_PACKETS),
+            counted(TX_BYTES),
+            counted(TX_PACKETS)
         ),
         _ => format!(
             "this client holds no call ({}), so the modem's last call counted rx_bytes {} and tx_bytes {}",
             qmi::verdict(held),
-            counted(0x1c),
-            counted(0x1b)
+            counted(RX_BYTES_LAST),
+            counted(TX_BYTES_LAST)
         ),
     })
 }
@@ -3620,14 +3910,14 @@ fn data_port(services: &Services, channel: &Channel) -> Result<String> {
         port.extend_from_slice(&word.to_le_bytes());
     }
     let mut body = Vec::new();
-    tlv(&mut body, 0x11, &port);
+    tlv(&mut body, PORT_HARDWARE, &port);
     // What is sent is unchanged. What the reply is read for is changed: the
     // service describes this output as the operation result and nothing else,
     // so there is no port id in it to read. Reading `0x10` for one named a TLV
     // the modem never sends, so that reading was "no port id at all" on every
     // run — which said a port the modem took and mapped nothing for, and sent
     // earlier runs after a fault that was in this reading and not in the port.
-    let reply = ask_told(&mut c, dpm, 0x0020, &body, CALL, "DPM OpenDataPort").context("DPM OpenDataPort")?;
+    let reply = ask_told(&mut c, dpm, OPEN_DATA_PORT, &body, CALL, "DPM OpenDataPort").context("DPM OpenDataPort")?;
     Ok(format!(
         "the port is open on endpoint {} with pipes {}/{}, and the modem answered code 0: {}",
         channel.endpoint,
@@ -3753,8 +4043,8 @@ fn qos_said(byte: Option<u8>) -> String {
 /// The two are said apart because they are two different TLVs, and the value
 /// the probe is judged by is the one the service actually puts the protocol in.
 fn format_said(reply: &[u8]) -> String {
-    let qos = qos_said(field(qmi::body(reply), 0x10).and_then(|value| value.first().copied()));
-    let word = field(qmi::body(reply), 0x11)
+    let qos = qos_said(field(qmi::body(reply), QOS_FORMAT).and_then(|value| value.first().copied()));
+    let word = field(qmi::body(reply), LINK_LAYER_PROTOCOL)
         .and_then(|value| value.get(..4).and_then(|head| <[u8; 4]>::try_from(head).ok()))
         .map(u32::from_le_bytes);
     format!("qos {qos}, link {}", link_said(word))
@@ -3767,7 +4057,7 @@ fn format_said(reply: &[u8]) -> String {
 /// refused with is the reading, and a packet that named nothing is said of
 /// itself by the caller.
 fn read_format(c: &mut Client<'_>, wda: Endpoint, what: &str) -> (String, Vec<u8>) {
-    match sent(c, wda, 0x0021, &[], REPLY) {
+    match sent(c, wda, GET_DATA_FORMAT, &[], REPLY) {
         Ok(reply) => {
             told_reply(&format!("port-probe {what} GetDataFormat"), &reply);
             (code_said(&reply), reply)
@@ -3817,7 +4107,7 @@ fn probe_port_shapes(services: &Services, channel: &Channel) -> Result<String> {
         // A shape not answered in the time a reply takes is said as unanswered
         // rather than waited on: this is seven shapes, and one of them must not
         // hold the call up for a minute.
-        let reply = match sent(&mut c, dpm, 0x0020, &body, REPLY) {
+        let reply = match sent(&mut c, dpm, OPEN_DATA_PORT, &body, REPLY) {
             Ok(reply) => reply,
             Err(e) => {
                 told(&format!("port-probe: {what} no answer: {e:#}"));
@@ -3870,30 +4160,35 @@ fn probe_port_shapes(services: &Services, channel: &Channel) -> Result<String> {
 /// Tell the modem the format the port's packets are in, and check it took the
 /// one asked for: a call whose format the modem changed carries nothing this
 /// side can read.
-fn data_format(services: &Services, channel: &Channel) -> Result<String> {
+fn data_format(services: &Services, channel: &Channel, modem: &Modem) -> Result<String> {
+    // The uplink protocol is read once and used for both the set and the
+    // check below: two different values here are a set the check then
+    // refuses, and a dial that dies at "format" over a disagreement with
+    // itself. QMAPv5 is what a configuration that says nothing gets.
+    let uplink = modem.ul_agg_protocol.unwrap_or(QMAPV5);
     let wda = services.endpoint(service::WDA)?;
     let mut c = services.client();
     let mut body = Vec::new();
-    tlv(&mut body, 0x10, &[0x00]);
+    tlv(&mut body, QOS_FORMAT, &[QOS_OFF]);
     // The aggregation both ways, the most a datagram may be and the most of
     // them an aggregation may hold, in the numbering the service describes.
     for (tag, value) in [
-        (0x11u8, 2u32),
-        (0x12, 9),
-        (0x13, 9),
-        (0x15, MAX_DATAGRAMS),
-        (0x16, MAX_SIZE),
-        (0x1b, MAX_DATAGRAMS),
-        (0x1c, MAX_SIZE),
+        (LINK_LAYER_PROTOCOL, RAW_IP),
+        (UPLINK_AGG_PROTOCOL, uplink),
+        (DOWNLINK_AGG_PROTOCOL, QMAPV5),
+        (DOWNLINK_AGG_MAX_DATAGRAMS, MAX_DATAGRAMS),
+        (DOWNLINK_AGG_MAX_SIZE, MAX_SIZE),
+        (UPLINK_AGG_MAX_DATAGRAMS, MAX_DATAGRAMS),
+        (UPLINK_AGG_MAX_SIZE, MAX_SIZE),
     ] {
         tlv(&mut body, tag, &value.to_le_bytes());
     }
     let mut info = Vec::new();
     info.extend_from_slice(&ENDPOINT_TYPE.to_le_bytes());
     info.extend_from_slice(&channel.endpoint.to_le_bytes());
-    tlv(&mut body, 0x17, &info);
-    let reply = ask(&mut c, wda, 0x0020, &body, CALL).context("WDA SetDataFormat")?;
-    for (tag, wanted) in [(0x11u8, 2u32), (0x12, 9), (0x13, 9)] {
+    tlv(&mut body, FORMAT_ENDPOINT, &info);
+    let reply = ask(&mut c, wda, SET_DATA_FORMAT, &body, CALL).context("WDA SetDataFormat")?;
+    for (tag, wanted) in [(LINK_LAYER_PROTOCOL, RAW_IP), (UPLINK_AGG_PROTOCOL, uplink), (DOWNLINK_AGG_PROTOCOL, QMAPV5)] {
         let held = field(&reply, tag)
             .and_then(|v| <[u8; 4]>::try_from(v.get(..4)?).ok())
             .map(u32::from_le_bytes);
@@ -3916,14 +4211,14 @@ fn data_format(services: &Services, channel: &Channel) -> Result<String> {
     // A readback that cannot be read is said and not fatal: the call is the
     // thing being dialed, and a modem that answers nothing here still carries
     // the uplink this run has today.
-    let (link, qos) = match sent(&mut c, wda, 0x0021, &[], CALL) {
+    let (link, qos) = match sent(&mut c, wda, GET_DATA_FORMAT, &[], CALL) {
         Ok(reply) => {
             told_reply("WDA GetDataFormat", &reply);
             let held = |tag: u8| field(qmi::body(&reply), tag);
-            let word = held(0x11)
+            let word = held(LINK_LAYER_PROTOCOL)
                 .and_then(|value| value.get(..4).and_then(|head| <[u8; 4]>::try_from(head).ok()))
                 .map(u32::from_le_bytes);
-            let qos = held(0x10).and_then(|value| value.first().copied());
+            let qos = held(QOS_FORMAT).and_then(|value| value.first().copied());
             (link_said(word), qos_said(qos))
         }
         Err(e) => (format!("not read back ({e:#})"), String::from("not read back")),
@@ -3947,9 +4242,9 @@ fn bind_mux(services: &Services, channel: &Channel) -> Result<String> {
     info.extend_from_slice(&ENDPOINT_TYPE.to_le_bytes());
     info.extend_from_slice(&channel.endpoint.to_le_bytes());
     let mut body = Vec::new();
-    tlv(&mut body, 0x10, &info);
-    tlv(&mut body, 0x11, &[u8::try_from(MUX_ID).expect("the mux is one byte")]);
-    ask(&mut c, wds, 0x00a2, &body, CALL).context("WDS BindMuxDataPort")?;
+    tlv(&mut body, ENDPOINT_INFO, &info);
+    tlv(&mut body, MUX_ID_TAG, &[u8::try_from(MUX_ID).expect("the mux is one byte")]);
+    ask(&mut c, wds, BIND_MUX_DATA_PORT, &body, CALL).context("WDS BindMuxDataPort")?;
     Ok(format!("mux {MUX_ID} is bound to endpoint {}", channel.endpoint))
 }
 
@@ -3958,8 +4253,8 @@ fn ip_family(services: &Services) -> Result<String> {
     let wds = services.endpoint(service::WDS)?;
     let mut c = services.client();
     let mut body = Vec::new();
-    tlv(&mut body, 0x01, &[IPV4]);
-    ask(&mut c, wds, 0x004d, &body, REPLY).context("WDS SetIPFamily")?;
+    tlv(&mut body, IP_FAMILY, &[IPV4]);
+    ask(&mut c, wds, SET_IP_FAMILY, &body, REPLY).context("WDS SetIPFamily")?;
     Ok(String::from("the call is IPv4"))
 }
 
@@ -3968,9 +4263,9 @@ fn runtime_settings(services: &Services) -> Result<qmi::Runtime> {
     let wds = services.endpoint(service::WDS)?;
     let mut c = services.client();
     let mut body = Vec::new();
-    tlv(&mut body, 0x10, &REQUESTED_SETTINGS.to_le_bytes());
+    tlv(&mut body, WANTED_SETTINGS, &REQUESTED_SETTINGS.to_le_bytes());
     let reply =
-        ask_told(&mut c, wds, 0x002d, &body, REPLY, "WDS GetRuntimeSettings").context("WDS GetRuntimeSettings")?;
+        ask_told(&mut c, wds, GET_RUNTIME_SETTINGS, &body, REPLY, "WDS GetRuntimeSettings").context("WDS GetRuntimeSettings")?;
     // The address this call is given has come out as a new one on every run,
     // and the only way to tell a modem that hands out such an address from a
     // reader that reads the wrong bytes is to hold the bytes it sent. The body
@@ -5538,7 +5833,7 @@ fn network_read(services: &Services) -> Serving {
 
     // Level and the RAT it was measured on: NR first, then LTE, then 3G, then
     // 2G — the same chain AERA uses, including its NR RSRP at TLV 0x17.
-    if let Ok(reply) = sent(&mut c, nas, 0x004f, &[], REPLY)
+    if let Ok(reply) = sent(&mut c, nas, GET_SIGNAL_INFO, &[], REPLY)
         && said(&reply) == qmi::Outcome::Done
         && let Some((rat, dbm, bars)) = crate::signal::signal_of(qmi::body(&reply))
     {
@@ -5547,16 +5842,16 @@ fn network_read(services: &Services) -> Serving {
         serving.technology = rat.to_string();
     }
 
-    if let Ok(reply) = sent(&mut c, nas, 0x0024, &[], REPLY)
+    if let Ok(reply) = sent(&mut c, nas, GET_SERVING_SYSTEM, &[], REPLY)
         && said(&reply) == qmi::Outcome::Done
     {
         let body = qmi::body(&reply);
         if serving.technology.is_empty()
-            && let Some(system) = field(body, 0x01)
+            && let Some(system) = field(body, SERVING_SYSTEM)
         {
             serving.technology = radio_of(&system);
         }
-        serving.plmn = field(body, 0x02).map(|plmn| plmn_of(&plmn)).filter(|plmn| !plmn.is_empty());
+        serving.plmn = field(body, PLMN).map(|plmn| plmn_of(&plmn)).filter(|plmn| !plmn.is_empty());
     }
     serving
 }

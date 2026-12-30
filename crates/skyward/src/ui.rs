@@ -1588,6 +1588,10 @@ impl<'a> Pages<'a> {
             app.enable_detailed_haptics();
         }
         app.set_screen_corners(cfg.display.corner_radius as f32);
+        // The advanced page lists SukiSU only on a device whose
+        // configuration defines `[sukisu]`, so the pages know before the
+        // first frame which entries the image actually carries.
+        app.set_sukisu_defined(cfg.sukisu.is_some());
         // The settings kept from the starts before, read before the port came
         // up, are back before the first frame, and before file transfer
         // starts with its switch and the time zone. The pages speak the

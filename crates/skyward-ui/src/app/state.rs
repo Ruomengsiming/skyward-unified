@@ -276,6 +276,10 @@ pub struct State {
     pub sukisu: Option<Result<SukiSUInfo, String>>,
     /// How far asking SukiSU-Nova's releases for a newer build has come.
     pub sukisu_check: SukiSUCheck,
+    /// Whether the device's configuration defines `[sukisu]`, injected by
+    /// the runtime at start: only then does the advanced page list SukiSU,
+    /// since a device whose image cannot carry it has no page to open.
+    pub sukisu_defined: bool,
     /// The module whose remove mark a page's row has folded out, by its
     /// place in the list it shows; none until the mark is touched.
     pub module_removing: Option<usize>,
@@ -293,6 +297,11 @@ pub struct State {
     /// How mobile data's bytes went between the last two readings of its
     /// interface's counters.
     pub cellular_flow: Flow,
+    /// The last speed figure shown, held for a few ticks after traffic
+    /// stops so the status bar's figure does not flicker.
+    pub flow_hold: std::cell::RefCell<Option<(String, &'static str)>>,
+    /// How many more ticks the held speed figure stays on screen.
+    pub flow_hold_ticks: std::cell::Cell<u32>,
     /// What the runtime answered a command with, where it would not do it.
     pub cellular_reply: Option<String>,
     /// The PIN typed on the page the card waiting for one is answered on, and
@@ -416,11 +425,14 @@ impl Default for State {
             magisk_expand: None,
             sukisu: None,
             sukisu_check: SukiSUCheck::Idle,
+            sukisu_defined: false,
             module_removing: None,
             cellular: None,
             cellular_on: false,
             cellular_slot: None,
             cellular_flow: Flow::default(),
+            flow_hold: std::cell::RefCell::new(None),
+            flow_hold_ticks: std::cell::Cell::new(0),
             cellular_reply: None,
             pin_digits: Line::default(),
             pin_slot: 1,

@@ -122,11 +122,16 @@ pub(super) fn tap_button(app: &mut App, f: &Fonts, i: &DeviceInfo, now: u64) -> 
 }
 
 /// `screen` opened from the home page, so there is a page to go back
-/// to. The screens under Advanced open from its page.
+/// to. The screens under Advanced open from its page, and SukiSU is
+/// listed there only when the device's configuration defines it, which
+/// the tests that open it say it does.
 pub(super) fn opened(screen: Screen, f: &Fonts, i: &DeviceInfo) -> App {
     let mut app = App::new(Screen::Home, W, H, PPD);
     if matches!(screen, Screen::Magisk | Screen::SukiSU) {
         tap(&mut app, f, i, Action::Open(Screen::Advanced));
+    }
+    if screen == Screen::SukiSU {
+        app.set_sukisu_defined(true);
     }
     tap(&mut app, f, i, Action::Open(screen));
     app

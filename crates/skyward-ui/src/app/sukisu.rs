@@ -95,6 +95,16 @@ impl App {
             self.refresh();
         }
     }
+
+    /// Whether the device's configuration defines `[sukisu]`: the runtime
+    /// tells the pages once at start, and only then does the advanced page
+    /// list SukiSU.
+    pub fn set_sukisu_defined(&mut self, defined: bool) {
+        if self.state.sukisu_defined != defined {
+            self.state.sukisu_defined = defined;
+            self.dirty = true;
+        }
+    }
 }
 
 #[cfg(test)]
@@ -107,12 +117,27 @@ mod tests {
         let (f, i) = (fonts(), info());
         let mut app = App::new(Screen::Home, W, H, PPD);
         tap(&mut app, &f, &i, Action::Open(Screen::Advanced));
+        // The device's configuration defines `[sukisu]`, so the advanced
+        // page lists it.
+        app.set_sukisu_defined(true);
         assert_eq!(
             tap(&mut app, &f, &i, Action::Open(Screen::SukiSU)),
             vec![Effect::ReadSukiSU],
             "the page asks what the recovery carries of SukiSU"
         );
         assert_eq!(app.screen(), Screen::SukiSU);
+    }
+
+    /// Without `[sukisu]` in the device's configuration the advanced
+    /// page has no SukiSU row to open.
+    #[test]
+    fn the_advanced_page_omits_sukisu_when_the_configuration_does_not_define_it() {
+        let (f, i) = (fonts(), info());
+        let mut app = App::new(Screen::Home, W, H, PPD);
+        tap(&mut app, &f, &i, Action::Open(Screen::Advanced));
+        let hits: Vec<Action> = app.frame(&f, &i).hits.iter().map(|h| h.action).collect();
+        assert!(!hits.contains(&Action::Open(Screen::SukiSU)), "no SukiSU row without [sukisu]");
+        assert!(hits.contains(&Action::Open(Screen::Magisk)), "the other rows are still there");
     }
 
     #[test]

@@ -179,6 +179,11 @@ pub struct Stock {
     pub package: String,
     /// The recovery partition's SHA-256, in lowercase hex.
     pub recovery: String,
+    /// The name the package gives the partition the recovery is made on,
+    /// on a phone whose base partition is not called recovery: "boot" on
+    /// one whose recovery is its boot (odin). Left out, it is "recovery".
+    #[serde(default)]
+    pub partition: Option<String>,
 }
 
 /// What brings the phone's WLAN up inside a recovery, which loads none of
@@ -300,6 +305,14 @@ pub struct Modem {
     /// from the page instead; an empty string is not a name and is refused.
     #[serde(default)]
     pub auto_dial: Option<String>,
+    /// The aggregation protocol the uplink is declared with, in the
+    /// numbering the WDA service describes. Left out is QMAPv5 (9), which
+    /// the phones whose egress carries a checksum flag ask for. SM8350
+    /// (odin) has no checksum flag in this kernel's UAPI, so its frames
+    /// leave as plain four-byte MAP and the modem is told QMAP (5) to
+    /// match — see devices/odin.toml.
+    #[serde(default)]
+    pub ul_agg_protocol: Option<u32>,
 
     // -- remoteproc strategy --
     /// The subsystem's name under `/sys/class/remoteproc/<instance>/name`,
@@ -1319,7 +1332,11 @@ mod tests {
     fn a_stock_build_is_a_full_package_over_https_and_a_sha_256() {
         let ok = "[device]\ncodename = \"x\"\n[stock]\nversion = \"OS1.0.1.0.XXXCNXM\"\npackage = \"https://d.example/OS1.0.1.0.XXXCNXM/x-ota_full-OS1.0.1.0.XXXCNXM-user-16.0-0123456789.zip\"\n";
         let hash = "faa425b10231a0cfe2d74ff34f344f032ee2d891ea5e9420bf4e67cd86d622a7";
-        assert!(DeviceConfig::parse(&format!("{ok}recovery = \"{hash}\"\n")).is_ok());
+        let stock = DeviceConfig::parse(&format!("{ok}recovery = \"{hash}\"\n"))
+            .unwrap()
+            .stock
+            .expect("a stock build to build on");
+        assert!(stock.partition.is_none(), "left out, the partition is the recovery one");
         assert!(DeviceConfig::parse(&format!("{ok}recovery = \"{}\"\n", hash.to_uppercase())).is_err(), "in lowercase");
         assert!(DeviceConfig::parse(&format!("{ok}recovery = \"{}\"\n", &hash[1..])).is_err(), "too short");
         let plain = ok.replace("https://", "http://");
@@ -1461,6 +1478,13 @@ tftp = \"/vendor/bin/tftp_server\"\nmodules = [\"rmnet_core\"]\ninterface_prefix
                 assert!(modem.starts_helpers());
                 assert_eq!(modem.interface_prefix, "rmnet_");
                 assert_eq!(modem.remoteproc, "modem", "the state lookup sits beside the hold, not instead of it");
+                assert_eq!(
+                    modem.ul_agg_protocol,
+                    Some(5),
+                    "SM8350's rmnet egress has no checksum flag, so the uplink is told plain MAP"
+                );
+                let stock = cfg.stock.expect("the MIX 4's stock build to build on");
+                assert_eq!(stock.partition.as_deref(), Some("boot"), "the MIX 4's recovery is its boot");
             }
             Err(e) => panic!("the MIX 4's configuration did not parse: {e:#}"),
         }
@@ -1485,6 +1509,10 @@ auto_dial = \"ctnet\"\n";
         assert!(modem.starts_helpers(), "helpers are asked for where hold-fd needs them");
         assert_eq!(modem.helper_paths(), ("/vendor/bin/rmt_storage", "/vendor/bin/tftp_server"));
         assert_eq!(modem.auto_dial.as_deref(), Some("ctnet"));
+        assert_eq!(
+            modem.ul_agg_protocol, None,
+            "a configuration that says nothing of it is the QMAPv5 default"
+        );
 
         let edited = |line: &str, with: &str| DeviceConfig::parse(&BASE.replace(line, with));
         assert!(edited("reprobe = [\"soc:qcom,ipa_fws\", \"4080000.qcom,mss\"]\n", "").is_err(), "a bring-up must be named");

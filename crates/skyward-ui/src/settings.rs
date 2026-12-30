@@ -61,6 +61,9 @@ pub struct Settings {
     /// The WLAN's switch is on, and the WLAN comes on again with the
     /// recovery.
     pub wlan: bool,
+    /// Whether the mobile data switch was left on, so a reboot brings it
+    /// back the way the user left it — the same way WLAN's switch does.
+    pub cellular: bool,
     /// The slot whose card the data call goes on, where the user chose one;
     /// none while the card the call was last up on is the one it goes on.
     pub cellular_slot: Option<u8>,
@@ -147,6 +150,7 @@ impl Settings {
             file_transfer: state.file_transfer,
             adb: state.adb,
             wlan: state.wlan_on,
+            cellular: state.cellular_on,
             cellular_slot: state.cellular_slot,
             install: Install { check_signature: state.check_signature, keep_recovery: state.keep_recovery },
             backup: Backup {
@@ -212,6 +216,7 @@ impl Settings {
         state.file_transfer = self.file_transfer;
         state.adb = self.adb;
         state.wlan_on = self.wlan;
+        state.cellular_on = self.cellular;
         state.cellular_slot = self.cellular_slot.filter(|slot| SIM_SLOTS.contains(slot));
         state.check_signature = self.install.check_signature;
         state.keep_recovery = self.install.keep_recovery;
