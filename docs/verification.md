@@ -55,7 +55,7 @@
   分区容量），sha256 `9e83191cbdef3cc9c0ee1444257a5e155e5ce699b9784b5369e0da51d07209a8`；
 - zip 镜像 104 857 788 字节，sha256 `bb75b6a0422a1d84f8b59a5c1f2ec36b7c645d76c79f5424a8e342e04027561f`；
 - `skyward-pack list` 能看到 `system/bin/magisk/`、`system/bin/magisk-alpha/` 下的工具，
-  且 `skyward-pack cat … system/bin/magisk/magisk` 与 `devices/xuanyuan/magisk/magisk` 一致。
+  且 `skyward-pack cat … system/bin/magisk/magisk` 与 `tools/magisk/magisk` 一致。
 
 ## 4. 静态检查
 
@@ -123,6 +123,13 @@ cargo ndk -t arm64-v8a --platform 30 clippy --locked --workspace --all-targets -
 
 对比：**未修复 `type_complexity` 的 `cd1b770`，其 run 的 `Lint and test` 是 `failure`**——正是 §4
 记录的那个 android clippy 错误。`52b649c` 的 success 证明修复有效。
+
+## 7. odin 蜂窝用户面（2026-12-30）
+
+fresh recovery 首拨（`SKYWARD_CELLULAR_HOLD_SECS=300`）：`net_verify` **sent 5 received 5，
+loss 0%**；`rmnet_skyward` rx 0→5（420 B）、tx→16、txDropped 0；modem bearer tx 0→14 包 /
+936 B、rx 5 包 / 420 B。根因与修复见 [cellular-conclusion.md](cellular-conclusion.md) §2.5，
+摘录见 [cellular-key-logs.md](cellular-key-logs.md)。
 
 ## 尚未验证的部分
 

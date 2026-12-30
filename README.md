@@ -65,6 +65,10 @@ waits to be merged, super and the logical partitions in it are not flashed.
 
 ![A data call on the second SIM card](docs/screenshots/cellular-connected.png)
 
+*Screenshot from the 2026-12-26 xuanyuan build; the page has since been reordered —
+SIM cards first, the card picker as a segmented pill (see
+[docs/cellular-unify-handoff.md](docs/cellular-unify-handoff.md) §2.4).*
+
 The recovery brings the modem up by itself, registers on the network and dials the
 data call, with no system needed. How the modem is started is picked by the
 `[modem]` configuration, and both routes are verified on their own device:
@@ -100,8 +104,13 @@ from the serving network's PLMN as the modem reports it and a built-in table
 Details and how to verify are in [docs/cellular-conclusion.md §9](docs/cellular-conclusion.md).
 
 **Merge state**: the strategies, the page and their tests (547 UI tests, 38 config
-tests) are in the code; **the merged branch itself has not been run on a phone yet**.
-The conclusions each original repository verified still hold.
+tests) are in the code; the merged build has been run on **odin (MIX 4)** — Keymaster 4.1
+decrypt (`skyward data` reports `/data is mounted already` and every user's own files
+readable), the status bar's 4G and bars from GetSignalInfo, a hidden-AP Wi-Fi join and
+the hold-fd dial (A5, 5/5), verified 2026-12-29/30 (commit `dd624e3`). A xuanyuan
+re-run since the merge is not recorded. The conclusions each original repository
+verified still hold; the details are in
+[docs/cellular-unify-handoff.md §4.1](docs/cellular-unify-handoff.md).
 
 ### Online updates
 
@@ -167,6 +176,7 @@ the system versions it was tested against.
 | Xiaomi 13 Ultra | `ishtar` | OS3.0.308.0.WMACNXM (Android 16) |
 | REDMI K60 Pro | `socrates` | OS4.0.0.24.XMKCNXM (Android 17) |
 | Xiaomi 15 Pro | `haotian` | OS3.0.309.0.WOBCNXM (Android 16) |
+| Xiaomi 15 Ultra | `xuanyuan` | OS4.0.5.0.XOACNXM (Android 17) |
 
 Mobile data is configured for two devices so far (see `devices/`): `xuanyuan`
 (remoteproc strategy) and `odin` (hold-fd strategy). On any other device the
@@ -190,7 +200,6 @@ not been verified.
 | 🚧 Xiaomi 14 Pro | `shennong` | OS3.0.309.0.WNBCNXM (Android 16) |
 | 🚧 Xiaomi 14 Ultra | `aurora` | OS3.0.308.0.WNACNXM (Android 16) |
 | 🚧 Xiaomi 15 | `dada` | OS4.0.4.0.XOCCNXM (Android 17) |
-| 🚧 Xiaomi 15 Ultra | `xuanyuan` | OS3.0.314.0.WOACNXM (Android 16) |
 | 🚧 Xiaomi 17 | `pudding` | OS4.0.4.0.XPCCNXM (Android 17) |
 | 🚧 Xiaomi 17 Pro | `pandora` | OS4.0.4.0.XBLCNXM (Android 17) |
 | 🚧 Xiaomi 17 Pro Max | `popsicle` | OS4.0.4.0.XPBCNXM (Android 17) |

@@ -17,7 +17,7 @@
 
 ## 2. Android NDK 的三个坑
 
-这两个坑都会表现为 `clang-21: error: no input files` 或 `Permission denied`，但原因不同。
+这三个坑都会表现为 `clang-21: error: no input files` 或 `Permission denied`，但原因不同。
 
 **(a) 用 Python 的 `zipfile` 解压 NDK，符号链接会变成普通文件。** NDK 的 `clang` 是个包装脚本，
 内容是 `clang-21`；一旦它变成普通文本文件，执行时参数就丢了。检查与修复：
@@ -94,9 +94,13 @@ cargo build --locked --release -p skyward-pack
 skyward-pack stock --config devices/xuanyuan.toml
 # 只下载 recovery 分区并核对 sha256
 skyward-pack stock --config devices/xuanyuan.toml --out stock/recovery.img
+# recovery 与 boot 同体的机型（odin）：odin.toml 已配 partition = "boot"，按 toml 抽 boot 分区核对 sha256；
+# CLI --partition 只在要覆盖 toml 那一项时才传
+skyward-pack stock --config devices/odin.toml --out stock/boot.img
 ```
 
-打包（**注意 `--magisk-dir` / `--magisk-alpha-dir` / `--sukisu-dir` 是本分支新增的参数**）：
+打包（**注意 `--magisk-dir` / `--magisk-alpha-dir` / `--magisk-runtime-dir` / `--sukisu-dir` 是本分支
+新增的参数，通常不必手写**——toml 的 `[tools]` / `[sukisu]` 已给出默认目录，CLI 传了才覆盖）：
 
 ```bash
 skyward-pack recovery \
@@ -107,14 +111,16 @@ skyward-pack recovery \
   --font resources/fonts/MiSansVF.ttf \
   --mono resources/fonts/KirkMono-Regular.ttf \
   --mono-license resources/fonts/KirkMono-OFL.txt \
-  --magisk-dir tools/magisk \
-  --magisk-alpha-dir tools/magisk-alpha \
   --out out/skyward-xuanyuan-OS4.0.5.0.XOACNXM-magisk.img
 ```
 
-不带这几个参数就出一个不含 Magisk/SukiSU 工具的镜像。本分支的 CI 会为所有设备统一带上这三个
-参数，目录不存在时打包器自动跳过——所以只有提供了工具目录的机型（`xuanyuan`）会带上工具，
-其余机型照旧。输出形如：
+（工具目录默认来自 toml `[tools]` / `[sukisu]`；要覆盖时才传 `--magisk-dir` /
+`--magisk-alpha-dir` / `--magisk-runtime-dir` / `--sukisu-dir`。）
+
+不带这几个参数、toml 也没配 `[tools]` 时，出的是不含 Magisk/SukiSU 工具的镜像；配了 `[tools]` 的
+机型（当前是 `odin` 与 `xuanyuan`）默认带上对应工具，SukiSU 只有配了 `[sukisu]` 且打包机缓存与
+stock 镜像内核匹配时才带（见 [sukisu.md](sukisu.md#31-打包)）。目录不存在时打包器自动跳过——所以
+没有工具目录的机型照旧出不带工具的镜像。输出形如：
 
 ```
 wrote out/skyward-xuanyuan-OS4.0.5.0.XOACNXM-magisk.img (0 bytes kernel, <ramdisk> bytes, 104857600 bytes in all)
@@ -178,7 +184,7 @@ ndk cargo clippy --locked --workspace --all-targets \
 | `check` | **门槛**：`cargo clippy --locked --workspace --all-targets -- -D warnings`、`cargo test --locked --workspace`、`cargo ndk -t arm64-v8a --platform 30 clippy --locked --workspace --all-targets -- -D warnings`。任一失败则 CI 红，不产出镜像 |
 | `tools` | 用 cargo-ndk 构建 `skyward` + `system-init`(static) + `skyward-pack`，上传 tools artifact |
 | `devices` | 列出 `devices/*.toml`，为 `recovery` job 提供 matrix |
-| `recovery` | matrix 每设备：`skyward-pack stock` 从**原厂包 URL**（设备配置里）取 `stock/recovery.img`（actions/cache 缓存）→ `skyward-pack recovery`（读 toml `[tools]`/`[sukisu]`，CLI 可覆盖）打包 → zip → 上传 artifact |
+| `recovery` | matrix 每设备：`skyward-pack stock` 从**原厂包 URL**（设备配置里）取 `stock/recovery.img`（actions/cache 缓存）→ `skyward-pack recovery` 打包 → zip → 上传 artifact（工具目录由 toml `[tools]`/`[sukisu]` 提供，CLI 标志只覆盖路径、不创造资格） |
 | `release` | 仅打 `v*` tag：`gh release create` 发 zip + SHA256SUMS |
 
 与本地构建的关系：
@@ -190,7 +196,8 @@ ndk cargo clippy --locked --workspace --all-targets \
   （`skyward-net` 对匿名请求优雅降级）。**烤 token 只发生在本地**（`_andrel_token.sh`，供真机认证），
   token 永不进入 CI 或仓库（见 [privacy.md](privacy.md)）。这一分工让 CI 产物与本地产物行为一致，
   只是认证方式不同。
-- **只对 `xuanyuan` 出带工具的镜像**：打包命令带 `--magisk-dir` 等参数，目录不存在时打包器自动跳过，
-  所以只有提供了工具目录的机型（`xuanyuan`）会带上 Magisk/SukiSU，其余机型照旧（见 §4）。
+- **工具参数**：`build.yml` 已不再传 `--magisk-dir`/`--sukisu-dir` 等旧路径，工具目录完全按 toml
+  `[tools]`/`[sukisu]` 收录（CLI 标志仅覆盖 toml 已携带工具的路径）。带工具的是配了 `[tools]` 的
+  机型（`odin`、`xuanyuan`）。
 - **不烤 token 的镜像也能装**：token 只用于开机后的 update 检查认证；没有 token 时页面仍可一键安装，
   只是检查更新会得到"未认证"之类的提示。

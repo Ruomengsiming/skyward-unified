@@ -48,10 +48,12 @@ GKI 设备上 SukiSU 有两种装法：一是像 Magisk 那样在手机上对 `i
 | `sukisu_patched_boot.img` | 用 SukiSU-Nova v3.0.0 打补丁后的 `init_boot`（8388608 字节） | 安装 | `system/bin/sukisu/sukisu_patched_boot.img` | `0644` |
 | `stock_init_boot.img` | 该镜像的原厂 `init_boot`（8388608 字节） | 卸载 | `system/bin/sukisu/stock_init_boot.img` | `0644` |
 
-镜像派生自 SukiSU-Nova v3.0.0（GPL-2.0）与本机原厂 `init_boot`。**本仓库随源码一起提交**
-`devices/xuanyuan/`（含 Magisk 工具与 SukiSU 镜像），打包时直接按 §3 使用；要换新版本时，按
-SukiSU 官方说明重新构建后替换该目录下的镜像即可。目录里的 `version` 文件记录构建所用的
-SukiSU-Nova 版本（如 `v3.0.0`），供页面「检查更新」比对。
+镜像派生自 SukiSU-Nova v3.0.0（GPL-2.0）与本机原厂 `init_boot`。**它们不随仓库提交**：
+仓库里只有工具链与配置（`tools/README.md`、toml `[sukisu]`），镜像是打包机本地的缓存
+`target/sukisu/xuanyuan/`（`target/` 在 `.gitignore` 内；2026-12-30 的 `dd624e3` 把它们从
+`devices/xuanyuan/sukisu/` 移出仓库）。要换新版本时，按 SukiSU 官方说明重新构建后替换缓存目录
+下的镜像即可。缓存里的 `version` 文件记录构建所用的 SukiSU-Nova 版本（如 `v3.0.0`，打包时由
+`[sukisu].nova` 写入），供页面「检查更新」比对。
 
 ---
 
@@ -60,7 +62,13 @@ SukiSU-Nova 版本（如 `v3.0.0`），供页面「检查更新」比对。
 ### 3.1 打包
 
 `skyward-pack recovery` 在 toml 配置了 `[sukisu]` 且缓存与内核匹配时，把缓存目录下的文件以 `0644`
-写入 `system/bin/sukisu/`（含 `kernel.txt`）。缺 stock 镜像或缓存不匹配则**跳过 SukiSU** 并警告，不阻断出包。
+写入 `system/bin/sukisu/`（含 `kernel.txt`）。分三种情况（`prepare_sukisu`，`crates/skyward-pack/src/main.rs`）：
+
+- stock 镜像（`kernel_image` / `init_boot`）不在打包机上，或缓存里两张镜像不全 → **跳过 SukiSU
+  并打印提示**，不阻断出包；
+- 缓存里的 `kernel.txt` 与 stock 镜像抽出的 `Linux version` 不一致（或 `kernel.txt` 缺失）→
+  **直接报错拒绝出包**（fail-closed，绝不嵌入不匹配的镜像）；
+- 匹配 → 嵌入，并在 toml 配了 `nova` 时把版本写进缓存的 `version` 一并嵌入。
 
 ### 3.2 安装 / 卸载写哪里
 
@@ -68,8 +76,8 @@ SukiSU 预烘焙的是 `init_boot`，所以写回 `/dev/block/by-name/init_boot{
 （`skyward-vab`），取不到时回退 `_a`。
 
 - **安装**（`sukisu::install`，`crates/skyward/src/sukisu.rs`）：确认 `sukisu_patched_boot.img` 在 →
-  读设备内核 → **内核必须精确等于 `EXPECTED_KERNEL`**，否则返回错误（见 §4）→ 把预烘焙镜像写回
-  `init_boot{slot}`。
+  读设备内核 → **内核必须精确等于 `expected_kernel()`**（镜像旁 `kernel.txt` 的内容，文件缺失时
+  才回落到 `EXPECTED_KERNEL` 常量），否则返回错误（见 §4）→ 把预烘焙镜像写回 `init_boot{slot}`。
 - **卸载**（`sukisu::uninstall`）：确认 `stock_init_boot.img` 在 → 写回 `init_boot{slot}`。写回原厂
   镜像即把 SukiSU 取出，**不需要再重启**。
 
@@ -80,17 +88,28 @@ SukiSU 预烘焙的是 `init_boot`，所以写回 `/dev/block/by-name/init_boot{
 预烘焙镜像由本机原厂 `init_boot` 而来，属于**某个具体内核**。刷错内核的 `init_boot` 是设备无法
 开机的直接原因，所以判别做成**精确匹配且失败关闭**：
 
-- 常量 `EXPECTED_KERNEL = "6.6.118-android15-8-gf72a02f47f4b-abogki551678766-4k"`
-  （`crates/skyward/src/sukisu.rs`）。
-- 安装时读设备 `uname -r`（`skyward_info::kernel_release()`），**字符串完全相等**才算匹配。
+- 判别用 `expected_kernel()`（`crates/skyward/src/sukisu.rs`）：优先读打包时嵌入的
+  `system/bin/sukisu/kernel.txt`（打包器从 stock 镜像抽出的 `Linux version`，随镜像一起写入），
+  文件缺失或为空时才回落到常量
+  `EXPECTED_KERNEL = "6.6.118-android15-8-gf72a02f47f4b-abogki551678766-4k"`（旧镜像没有 `kernel.txt`）。
+- 安装时读设备 `uname -r`（`skyward_info::kernel_release()`），与上一条的值**字符串完全相等**才算匹配。
 - 不匹配时**拒绝刷入**，错误为
-  `kernel mismatch: this SukiSU image is built for <EXPECTED_KERNEL>, but the phone runs <kernel>; refusing to flash it`。
+  `kernel mismatch: this SukiSU image is built for <want>, but the phone runs <kernel>; refusing to flash it`
+  （`<want>` 即 `expected_kernel()` 的值）。
 - 界面在「高级 → SukiSU」页展示「镜像适配内核 / 本机当前内核 / 内核校验」，并在不匹配时追加
   拒绝说明（见 §5）。
 
 ---
 
 ## 5. 界面上能做什么
+
+**入口由配置决定**：「高级」页的 SukiSU 行只在 toml 定义了 `[sukisu]` 时出现——运行时由
+`cfg.sukisu.is_some()` 注入 `sukisu_defined`（`crates/skyward/src/ui.rs`），odin 的 toml 没有
+`[sukisu]` 段，因此它的高级页不显示这一行。打包侧同样是 fail-closed：没有 `[sukisu]` 就不嵌镜像
+（见 §3.1），界面与出包两道门控的口径一致。
+下图是 2026-12-31 真机 odin 的高级页，可对照其中没有 SukiSU 行：
+
+![odin 高级页：无 SukiSU 行](screenshots/odin-advanced-no-sukisu.png)
 
 「高级」页新增 **SukiSU** 入口。页面分四段：
 
@@ -165,7 +184,8 @@ recovery 同时携带 Magisk（Stable + Alpha）与 SukiSU 两套工具链，但
   `vbmeta_a`），并核对 sha256。步骤见 [xuanyuan-port.md](xuanyuan-port.md)。
 - **恢复原厂**：在页面里「移除 SukiSU」即写回 recovery 携带的原厂 `stock_init_boot.img`；或把
   备份的原厂 `init_boot` 直接刷回分区。
-- **预烘焙是设备级定制**：镜像只对 `EXPECTED_KERNEL` 精确匹配的那台/那版机器适用。换机型、
+- **预烘焙是设备级定制**：镜像只对 `expected_kernel()` 判出的那个内核（打包时写进 `kernel.txt`）
+  精确匹配的那台/那版机器适用。换机型、
   换系统版本、OTA 升级改变内核后，必须重新构建镜像；判别会在安装时拒绝不匹配的刷入。
 - 设备已解锁，AVB 不校验自签镜像；但**回滚索引**仍会被 bootloader 检查，因此不要刷比当前更旧的镜像。
 

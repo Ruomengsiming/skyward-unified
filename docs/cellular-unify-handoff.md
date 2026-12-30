@@ -1,4 +1,4 @@
-# 蜂窝适配合并交接 — skyward-unify（2026-12-29）
+# 蜂窝适配合并交接 — skyward-unify（2026-12-29；2026-12-30 增补 odin 真机验证）
 
 > 本文是这条合并线的唯一交接记录。源码为权威；与本文不一致处以源码为准。
 > 前史在两个原仓库：`skyward-xuanyuan`（`docs/cellular-conclusion.md`）、
@@ -43,7 +43,8 @@
 
 ### 2.4 蜂窝页 MIUI 风格（`skyward-ui`）
 
-对照 MIUI「移动网络」页重排（`15-cellular-light.png` / `16-cellular-dark.png` 为预览产物）：
+对照 MIUI「移动网络」页重排（`15-cellular-light.png` / `16-cellular-dark.png` 是
+`skyward-preview` 的预览产物，**不入库**，可用 §4 的命令再生成）：
 
 - 新原语 `widgets::sim_tiles`（SIM 并排卡：号徽章/运营商/状态/信号，使用中的卡徽章穿 accent）
 - 新原语 `widgets::segmented`（分段选择器胶囊，替代原弹窗选卡）
@@ -87,9 +88,36 @@
 
 注意：Windows 宿主 `cargo test --workspace` 有既有 unix API 编译错误（skyward-block/lp），与本线无关，CI 在 ubuntu 跑。
 
+### 4.1 真机验证（odin / MIX 4，2026-12-29～30，`dd624e3`）
+
+合并线镜像在 **odin（MIX 4，Keymaster 4.1 HIDL）** 上跑过并核对了下面几项（xuanyuan 侧合并后的整机回归没有记录，原仓库的验证仍有效）：
+
+- **解密**：CLI `skyward data` 成功——`/data is mounted already` + `every user's own files can be read`。
+  配套修复：keystore stretching 接受 nopassword/none 布局；keystore2 记录剥离 `pKMblob`；
+  `keymasterd` 以 root 运行并按服务配 `LD_PRELOAD`；AIDL `isDeclared` 失败不再中止 bring-up；
+  服务的库目录用 `/mnt/system/system/bin/*`。
+- **状态栏**：4G + 信号柱来自 NAS **GetSignalInfo（`0x004f`）**；制式标签叠在**最左一柱**上方、
+  贴柱顶（`RAT_BASE_DP = FAN_POINT_DP − CELL_BAR_H_DP[3] − 0.5`）；数据开关关时**只有柱、没有箭头**。
+- **WiFi**：`wlan0` up 时的 `EAGAIN` 已修（`still_coming_up` 重试 `EAGAIN`/`EINTR`/`EBUSY`）；
+  隐藏 AP（ImmortalWrt）连上：`wpa_state=COMPLETED`、IP `192.168.18.201`、`net_verify` 4/4 →
+  `223.5.5.5`。UI 的加入路径仍然有效；这次是经 `wpa_supplicant` 控制套接字操作的。
+- **蜂窝**：hold-fd 路线 A5 **5/5**（README 亦记）；注册门控改为**packet-domain attached 即放行**
+  （不再要求 registration=1）；`force_online` 只在 `radio=none` 时触发；信号同上来自 GetSignalInfo。
+- **用户面修复（2026-12-30 晚）**：odin 曾「下行无回包」，根因一句话——回退旧 op6 请求的格式字
+  `0x1e` 含 CHECKSUM 位，驱动把上行 pipe 配成 `hdr_len=8`，而 rmnet 只产 4 字节纯 MAP，
+  IPA TX 错位 → modem 全丢、bearer tx=0（修复：`EGRESS_FORMAT=0x0e` + WDA 上行 QMAP(5)，
+  见 [cellular-conclusion.md](cellular-conclusion.md) §2.5）。修复后 fresh recovery 首拨：
+  `net_verify` **5/5**（loss 0%），modem bearer tx 0→14 包 / 936 B、**rx 5 包 / 420 B**；
+  摘录见 [cellular-key-logs.md](cellular-key-logs.md)。
+- **出包**（**2026-12-31 构建，已刷机验收**；重打包即过时）：`out/skyward-unified-odin.img` sha256
+  `1572cdd9f589818b695972f7ead504d596e748cbd2093c525711d27da416e7aa`；
+  `out/skyward-unified-xuanyuan.img` sha256
+  `06fdf8c91a05b15bcb9239ce1fcdfd71f4cb860392fe19391a2e76a97496995f`（stock boot 缺失时可能不含 SukiSU）。
+  提交 `dd624e3` 已推 `origin/main`。
+
 ## 5. 未完成 / 下一步
 
-1. **真机回归**：本线改动（schema + hold-fd + UI）尚未上机验证。SM8750 + SM8350 各一台：冷启动拨号、断线重连、双卡切换、PIN 流程、浅/深主题页面。
+1. **真机回归**：odin 已按 §4.1 跑过（解密、状态栏、WiFi、蜂窝 A5）；**xuanyuan 侧合并后的整机回归仍无记录**——待做：冷启动拨号、断线重连、双卡切换、PIN 流程、浅/深主题页面。
 2. **odin.toml 其余段**：恰好能被现有 schema 解析（未知字段被 serde 忽略），但未逐字段核对语义；`[modem]` 之外的段以 odin 仓库为准迁移。
 3. **拨号流水线/探针 API 统一**：odin 的 `probe_registration`/`probe_attach`/`cancel_dial` 尚未并入；两边 `cellular.rs` 的 API 形状仍不同（会话式 vs connect+cancel）。
 4. **UI 合并**：odin 仓库的 skyward-ui 尚未整体并入；本线只统一了蜂窝页样式，合并 odin 时以其 `[modem]` 实例 + 本线 UI 为准。
@@ -98,6 +126,7 @@
 
 ## 6. 分支与文件
 
-- 分支 `cellular-unify`（基于 xuanyuan main）
+- 分支：合并已落在 **`main`**（`dd624e3`，已推 `origin/main`）；开发期的 `cellular-unify` 分支
+  （基于 xuanyuan main）是它的前史
 - 关键改动：`crates/skyward-config/src/lib.rs`、`crates/skyward/src/cellular.rs`、`crates/skyward-ui/{widgets,pages}.rs`、`crates/skyward-ui/src/app/{mod,act,state,cellular}.rs`、15 个 `locales/*.toml`、`crates/skyward-preview/src/main.rs`、`devices/odin.toml`（新）
 - 后续阶段建议单独 PR/分支：拨号 API 统一、UI 全量合并、真机回归修复

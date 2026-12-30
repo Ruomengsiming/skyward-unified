@@ -22,12 +22,17 @@
 因为 ramdisk 在 `init_boot`，Magisk 安装时打补丁的是 `init_boot_a`（或 `_b`），而不是 MIX4 那种
 内核在 `boot` 的机型所打的 `boot_a`。安装路径的推导见 §3。
 
+**注意**：一键安装在代码里**固定写 `init_boot{slot}`**（`crates/skyward/src/magisk.rs`）。
+合并线的 `odin`（MIX 4）没有 `init_boot`（recovery 与 ramdisk 在 `boot`），toml 仍配了
+`[tools]` 把工具打进 ramdisk，但**一键安装路径不适用于该布局**——在 odin 上装 Magisk 需要另做
+安装目标，目前未实现。
+
 ---
 
 ## 2. 工具从哪来
 
 Magisk 的工具不是本仓库构建的，而是从共用目录 `tools/magisk/`（Stable）与
-`tools/magisk-alpha/`（Alpha）读取（路径由 toml `[tools]` 指定），打包时整个放进 recovery ramdisk。每个目录含：
+`tools/magisk-alpha/`（Alpha）读取（路径由 toml `[tools]` 指定），打包时整个放进 recovery ramdisk。各目录含：
 
 | 文件 | 用途 | ramdisk 权限 |
 | --- | --- | --- |
@@ -38,6 +43,7 @@ Magisk 的工具不是本仓库构建的，而是从共用目录 `tools/magisk/`
 | `boot_patch.sh` | 一键打补丁脚本 | `0755` |
 | `util_functions.sh` | 脚本共用函数 | `0755` |
 | `stub.apk` | 隐藏应用的桩 | `0644` |
+| `magisk.db.template`（仅 Stable 目录有） | 初始 `magisk.db` 模板 | `0644` |
 
 打包器（`skyward-pack`）把这些以 `system/bin/magisk/<name>` 与 `system/bin/magisk-alpha/<name>`
 写入 ramdisk，可执行位由文件名决定（上表）。两个通道共用一套打包逻辑，只是目录不同。

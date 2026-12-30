@@ -45,6 +45,9 @@ Skyward 是使用 Rust 编写的 recovery，从零开始编写。
 
 ![第二张卡上的数据呼叫](docs/screenshots/cellular-connected.png)
 
+*截图摄于 2026-12-26 的 xuanyuan 构建；此后页面已重排——SIM 卡片在前、「使用的卡」改为分段
+选择器（见 [docs/cellular-unify-handoff.md](docs/cellular-unify-handoff.md) §2.4）。*
+
 recovery 自己拉起调制解调器、注册网络并拨通数据呼叫，不需要系统。启动方式由 `[modem]` 配置二选一，两条都在真机上各自验证过：
 
 - **remoteproc 策略**：挂载固件分区、把镜像暂存进 loader 的搜索路径后写 sysfs 启动子系统。xuanyuan（SM8750）走这条，冷启动（fastboot 直接进 recovery）也能注册并拨通，结论见 [docs/cellular-conclusion.md](docs/cellular-conclusion.md)。
@@ -64,7 +67,12 @@ recovery 自己拉起调制解调器、注册网络并拨通数据呼叫，不�
 
 细节与验证口径见 [docs/cellular-conclusion.md §9](docs/cellular-conclusion.md)。
 
-**合并线状态**：以上策略、页面与测试（547 个 UI 测试、38 个配置测试）已在代码中完成，**合并分支本身尚未在真机回归**；两个原仓库各自验证过的结论仍然有效。
+**合并线状态**：以上策略、页面与测试（547 个 UI 测试、38 个配置测试）已在代码中完成；合并后的
+构建已在 **odin（MIX 4）** 上跑过——Keymaster 4.1 解密（`skyward data` 回报 `/data is mounted
+already` 且各用户文件可读）、状态栏 GetSignalInfo 的 4G 与信号柱、隐藏 AP 的 WiFi 加入、hold-fd
+拨号 A5 5/5（2026-12-29/30 核对，提交 `dd624e3`）；**xuanyuan 合并后的整机回归没有记录**。
+两个原仓库各自验证过的结论仍然有效，明细见
+[docs/cellular-unify-handoff.md §4.1](docs/cellular-unify-handoff.md)。
 
 ### 在线更新
 
@@ -126,6 +134,7 @@ recovery 自己拉起调制解调器、注册网络并拨通数据呼叫，不�
 | 小米 13 Ultra | `ishtar` | OS3.0.308.0.WMACNXM（Android 16） |
 | REDMI K60 Pro | `socrates` | OS4.0.0.24.XMKCNXM（Android 17） |
 | 小米 15 Pro | `haotian` | OS3.0.309.0.WOBCNXM（Android 16） |
+| 小米 15 Ultra | `xuanyuan` | OS4.0.5.0.XOACNXM（Android 17） |
 
 蜂窝数据目前只为两个机型配置了 `[modem]` 段（见 `devices/`）：`xuanyuan`（remoteproc 策略）与 `odin`（hold-fd 策略）。其余机型的蜂窝页会显示无 modem；启动代码是数据驱动的，给新机型补一个 `[modem]` 实例即可接入。
 
@@ -141,7 +150,6 @@ recovery 自己拉起调制解调器、注册网络并拨通数据呼叫，不�
 | 🚧 小米 14 Pro | `shennong` | OS3.0.309.0.WNBCNXM（Android 16） |
 | 🚧 小米 14 Ultra | `aurora` | OS3.0.308.0.WNACNXM（Android 16） |
 | 🚧 小米 15 | `dada` | OS4.0.4.0.XOCCNXM（Android 17） |
-| 🚧 小米 15 Ultra | `xuanyuan` | OS3.0.314.0.WOACNXM（Android 16） |
 | 🚧 小米 17 | `pudding` | OS4.0.4.0.XPCCNXM（Android 17） |
 | 🚧 小米 17 Pro | `pandora` | OS4.0.4.0.XBLCNXM（Android 17） |
 | 🚧 小米 17 Pro Max | `popsicle` | OS4.0.4.0.XPBCNXM（Android 17） |

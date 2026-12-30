@@ -4,6 +4,12 @@
 蜂窝这条线的**唯一最终结论**是 [cellular-conclusion.md](cellular-conclusion.md)（正确路线、
 踩过的坑、未解决项都在那里）；本文是总交接，只做摘要与指路。
 
+> **本文写于 `skyward-xuanyuan` 仓库**（§一的仓库名、checkout 路径、Windows 工作面、token 位置
+> 都是那时的）。现在代码在合并线仓库 **`skyward-unified`**（WSL `~/build/skyward-unified`，
+> Windows 侧工作区），合并线的交接是
+> [cellular-unify-handoff.md](cellular-unify-handoff.md)。除下文标出的过时处（`[modem]` 的机型
+> 覆盖）外，其余结论仍然有效。
+
 ---
 
 ## 一、环境与入口
@@ -12,10 +18,10 @@
 | --- | --- |
 | 仓库 | `Ruomengsiming/skyward-xuanyuan`（main，去敏化后历史） |
 | 本机 checkout | WSL `~/build/skyward-xuanyuan`（Ubuntu-24.04） |
-| Windows 工作面 | `E:\MiMoProject\Xiaomi15Ultra`（**非 git**，只作素材来源） |
+| Windows 工作面 | Windows 侧 15U 工作区（**非 git**，只作素材来源） |
 | NDK | `~/android-ndk-r29`（本机曾缺 `linux-x86_64/bin`，已从 `ndk-r29-linux.zip` 补回，含 21 个软链） |
-| GitHub token | `E:\MiMoProject\Xiaomi15Ultra\port\github-token` — **绝不入库**；`_andrel_token.sh` 会把它注入构建产物 |
-| 设备 | 小米 15 Ultra `22ddc3a6`（xuanyuan）。**`7395f737` 是 MIX 4，绝对不要碰**，两台可能同时在线，命令必须显式 `-s` |
+| GitHub token | 本机 token 文件（不入库）；`_andrel_token.sh` 会把它注入构建产物 |
+| 设备 | 小米 15 Ultra `22dd****`（xuanyuan）。**`7395****` 是 MIX 4，绝对不要碰**，两台可能同时在线，命令必须显式 `-s` |
 | 行尾 | 该仓**工作树是 CRLF、索引是 LF**；编辑后把改过的文件转回 LF |
 
 **换机器接续的规矩**（仓库 `docs/STATUS.md` 已有，这里重复）：开工 `git pull --ff-only`，
@@ -28,15 +34,29 @@
 - **蜂窝数据已打通**（xuanyuan / 小米 15 Ultra，2026-12-26）：注册 → IP → DNS → ping 全通，
   `ping -I rmnet_skyward 223.5.5.5` → `4 packets transmitted, 4 received, 0% packet loss`，
   RTT 33–106 ms。**冷启动**（fastboot 直接进 recovery、不起 Android）也能注册。
-- **界面**：首页「移动数据」行 → 蜂窝页（开关、卡 1/卡 2 各一段、使用的卡、APN）→ PIN 行 →
-  掩码输入页；状态栏四柱信号 + 仅在有流量时显示速率；`App::online()` = WLAN 已连 || 蜂窝已连。
-- **仍未解决**：选卡不生效（最靠前）；modem 约 178 s 后 Smart Transmit 断言（已能自动重连，
-  但呼叫会断一下）；PIN 输入 / 经蜂窝检查更新 / 切卡交互未上机；只有 `xuanyuan.toml` 配了 `[modem]`。
+- **界面**：首页「移动数据」行 → 蜂窝页（**当前顺序，2026-12-29 重排后**：SIM 卡片 → 「使用的卡」
+  分段 → 「移动数据」开关 → 状态脚注 → PIN → APN → 连接详情）→ 掩码输入页；状态栏四柱信号 +
+  仅在有流量时显示速率；`App::online()` = WLAN 已连 || 蜂窝已连。
+- **仍未解决**：选卡——旧 UI 上呼叫曾落在卡 2（见 §3.2；合并线已换成页内分段选择器，
+  新控件点选未单独上机确认）；modem 约 178 s 后 Smart Transmit 断言（已能自动重连，
+  但呼叫会断一下）；PIN 输入 / 经蜂窝检查更新未上机；`[modem]` 目前配了 `xuanyuan`
+  与 `odin`（2026-12-29 合并线加入），其余机型没配；**odin 注册不稳定**（拆线后重拨
+  75 s 超时卡死，fresh boot 首拨可靠，2026-12-30，见 §3.2）。
+- **2026-12-30 增补（odin）**：用户面「下行无回包」**已解决**——真根因是上行 egress 格式
+  错位（不是下行），见 [cellular-conclusion.md](cellular-conclusion.md) §2.5，
+  摘录见 [cellular-key-logs.md](cellular-key-logs.md)。
 - **其它已定结论**（充电、开屏卡顿、KSU LKM、WiFi 开关、解密）仍成立，见第四节。
 
 ---
 
 ## 三、蜂窝（已打通）
+
+> **2026-12-30 增补（odin）**：曾出现的「下行无回包」**已解决**——真根因是上行 egress
+> 格式错位（回退请求的格式字含 CHECKSUM 位 → 上行 pipe `hdr_len=8` 与 rmnet 纯 4 字节
+> MAP 帧错位 → modem 全丢），不是下行收不回来。修复、验证与坑表见
+> [cellular-conclusion.md](cellular-conclusion.md) §2.5，关键日志摘录见
+> [cellular-key-logs.md](cellular-key-logs.md)。仍未解决的是 **odin 注册不稳定**
+> （见 §3.2 末项）。
 
 ### 3.1 正确路线（缺一不可）
 
@@ -70,21 +90,29 @@
 
 ### 3.2 仍未解决 / 待办
 
-1. **选卡仍不生效**：用户选卡 1（页面「卡 1 / 已选择」）、卡 1 也「就绪」，但呼叫仍落在卡 2
-   （「卡 2 · 使用中」）。已做的修复（**25 s 等待窗口 + 回退 + 每 15 s 检查切回**）**未生效**。
-   两个假设待分辨：**(a)** 25 s 内卡 1 未就绪 → 回退卡 2，之后切回逻辑未触发；**(b)** 卡 1 的
-   「就绪」只是 UIM 卡态就绪、实际未注册附着，用 subscription 1 拨号失败。
-   **下一步：先把「选卡等待 / 回退 / 切回」写进 kmsg，再跑一轮分辨。**
+1. **选卡（观察于重排前的 UI）**：用户选卡 1（页面「卡 1 / 已选择」）、卡 1 也「就绪」，但呼叫
+   仍落在卡 2（「卡 2 · 使用中」）。已做的修复（**25 s 等待窗口 + 回退 + 每 15 s 检查切回**）
+   **未生效**。两个假设待分辨：**(a)** 25 s 内卡 1 未就绪 → 回退卡 2，之后切回逻辑未触发；
+   **(b)** 卡 1 的「就绪」只是 UIM 卡态就绪、实际未注册附着，用 subscription 1 拨号失败。
+   合并线 `770e719` 已把弹窗/选择行换成页内分段选择器，**新控件的点选本身未单独上机确认**。
+   **下一步：先把「选卡等待 / 回退 / 切回」写进 kmsg，再跑一轮分辨（用新控件重测）。**
 2. **modem 仍会断言**：连接约 178 s 后因 Smart Transmit 断言（recovery 里没有 SAR 守护进程，
    `/vendor/sbin/qsap_sensors` 起不来）；现在 SSR 自愈 + 会话自动重拨，**但呼叫会断一下**。
 3. **未上机**：PIN 输入流程（两张卡当时都未要求 PIN）；检查更新真的经蜂窝发请求（未在真机点进确认）；
-   切卡选择器点开交互。
-4. **机型**：`devices/` 下 22 个机型只有 `xuanyuan.toml` 有 `[modem]` 段，其余 21 个没配，蜂窝页会
+   切卡交互（合并线已把弹窗选择器换成页内分段选择器，`770e719`；分段点选本身未单独上机确认——
+   与第 1 项是同一件事）。
+4. **机型**：`devices/` 下 23 个机型里 `xuanyuan.toml` 与 `odin.toml` 有 `[modem]` 段
+   （2026-12-29 合并线加入 odin），其余 21 个没配，蜂窝页会
    显示无 modem。代码是数据驱动的（remoteproc 节点名、固件分区/路径/挂载点来自 `[modem]`，
    端点映射运行时从 `pm_stats` 读）。
 5. **内核依赖**：不绑定内核版本号（镜像 `kernel 0 bytes`，用设备自己的内核），但依赖下游 `ipa_v3`
    驱动代际（`/dev/ipa` ioctl、`rmnet_ipa0` 扩展 netdev ioctl `0x89fd`/V2 `0x89fe`、
    `/sys/kernel/debug/ipa/` 的 `pm_stats`/`ip4_flt`/`stats`）。**跨代需重核结构体偏移。**
+6. **odin 注册不稳定（2026-12-30 仍在）**：拆线 → modem 回收呼叫 → PS detached → 重拨
+   75 s 超时卡死；fresh boot 首拨可靠。`force_online` + NAS `0x0033` 自动选网 / `0x0023`
+   InitiateAttach 已接入但对卡死态无效（`0x0033` 回 `QMI_ERR_0`，`0x0023` 回 no-effect(26)）；
+   `GetSysInfo` 诊断已埋入 registration 三点位（look1 / force_online 后 / FAILED 前）。
+   详录见 [cellular-conclusion.md](cellular-conclusion.md) §3 第 6 项。
 
 ### 3.3 踩过的坑（已作废，别再走）
 
@@ -163,10 +191,11 @@
 ## 六、下一步（按优先级）
 
 1. **选卡**（§3.2 第 1 项）：先把「选卡等待 / 回退 / 切回」写进 kmsg，再跑一轮分辨假设 (a) 与 (b)。
-2. **未上机的三项**：PIN 输入流程、经蜂窝发检查更新请求、切卡选择器交互。
+2. **未上机的三项**：PIN 输入流程、经蜂窝发检查更新请求、切卡交互（现为页内分段选择器，
+   与 §3.2 第 1 项相关）。
 3. **modem 178 s 断言**：要么让 modem 不触发 Smart Transmit 校验，要么接受"呼叫断一下 + 自动重拨"。
 4. **P3 充电**：先修"recovery 里电流读数不可信"这个判据问题，再做原装充电器对照。
-5. **其它机型**：给 `devices/*.toml` 补 `[modem]`（目前只有 `xuanyuan.toml`）。
+5. **其它机型**：给 `devices/*.toml` 补 `[modem]`（目前 `xuanyuan` 与 `odin` 已配）。
 6. 仍挂着的旧项：Magisk/SukiSU 完整 round-trip（移除+还原）、在线更新 Magisk 本体、
    fork release 通道停在 `bedecf2`、`PUT_RT_TBL` 的 `tbl_ref` 每次 dial +2 泄漏（无害）。
 

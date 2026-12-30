@@ -145,8 +145,10 @@ SukiSU」写回原厂镜像（或刷回第 4 节的备份），再装 Magisk。
   `devices/*.toml` 里每个设备跑一次，`xuanyuan` 在内。
 - **门槛**：`check` job 先跑 `cargo clippy --locked -D warnings`（host 与 android 两侧）+ 
   `cargo test --locked --workspace`，任何警告/失败都会让 CI 红，不产出镜像。
-- **产物**：`recovery` job 用 `skyward-pack` 从原厂更新包取 `stock/recovery.img`（缓存），再带
-  `--magisk-dir` / `--magisk-alpha-dir` / `--sukisu-dir` 打包并上传 zip artifact。
+- **产物**：`recovery` job 用 `skyward-pack` 从原厂更新包取 `stock/recovery.img`（缓存），再
+  `skyward-pack recovery` 打包并上传 zip artifact。工具目录由 toml `[tools]`/`[sukisu]` 提供，
+  CLI 的 `--magisk-dir` 等标志仅覆盖路径（`build.yml` 已不再传这些旧路径，见
+  [build.md](build.md#8-ci-自动产出)）。
 - **匿名**：CI 的打包命令**不烤入 token**——产物里的 update 检查是匿名的（更新检查失败会优雅降级），
   与本机 `_andrel_token.sh` 的"带 token 构建"分工不同。token 永不进入 CI 或仓库（见
   [privacy.md](privacy.md)）。
