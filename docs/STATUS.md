@@ -9,6 +9,10 @@
 
 最后更新：2026-12-25 · 对应版本 `v0.6.3` · 目标机型 小米 15 Ultra（`xuanyuan`）
 
+> **2026-12-31 增补（unified）**：odin 槽位读取根治（GPT 状态位，重启前 UI/CLI 即为新槽）、
+> 本机构建注入 GitHub token（`rebuild_pack.sh` ← `rebuild_local.env`）、双槽已刷 `57edf906`；
+> 详见 [handoff.md](handoff.md) §7 与 [verification.md](verification.md#8-odin-重启页槽位下次启动读取2026-12-31)。
+
 这份文档记录**当前进度、已知问题、下一步**，供换机器继续开发时快速接上。
 可复用的硬知识（踩过的坑、机制、红线）在
 [`.mimocode/skills/xuanyuan-recovery/SKILL.md`](../.mimocode/skills/xuanyuan-recovery/SKILL.md)，
@@ -192,7 +196,8 @@ SukiSU 的预烘焙镜像提供：`/data/adb/ksu` 在、`/data/adb/magisk` 无�
 
 - **更新检查：匿名 403，带 token 200。** `api.github.com` 的 `releases/latest` 从本机出口
   匿名请求被拒（`SukiSU-Nova` 与 `topjohnwu/Magisk` 都一样），带 token 才是 200。代码不是
-  bug；差别只在产物：CI 的镜像匿名，本机 `_andrel_token.sh` 的镜像带 token。
+  bug；差别只在产物：CI 的镜像匿名，本机构建（`scripts/rebuild_pack.sh` 按
+  `scripts/rebuild_local.env` 注入 `SKYWARD_GITHUB_TOKEN`，或 `_andrel_token.sh`）的镜像带 token。
 - **fork 的 `v0.6.2` release 停在 `bedecf2`（早期 KernelSU 版）。** 所以即使过了 403，
   「检查更新」拿到的也不是当前这个 Magisk + SukiSU 版；要新镜像只能本地重新构建，不要指望
   release 通道。
