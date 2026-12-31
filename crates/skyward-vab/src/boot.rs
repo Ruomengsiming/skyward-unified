@@ -45,6 +45,12 @@ const SET_MERGE_STATUS: u32 = 9;
 const MERGE_STATUS: u32 = 10;
 const ACTIVE: u32 = 11;
 
+/// How a service answers when it has no `getActiveBootSlot` to call at all:
+/// the kernel-style error number (odin's @1.1 answers -74), or Android's
+/// UNKNOWN_TRANSACTION that a binder stub raises for a method it does not
+/// implement (-2147483647, the value this phone's @1.1 answers on the wire).
+const NO_GET_ACTIVE: [i32; 2] = [-74, -2147483647];
+
 /// How the older kind answers whether something holds of a slot.
 const NO: i32 = 0;
 const YES: i32 = 1;
@@ -91,32 +97,91 @@ fn older<T>(
     answer(&mut read)
 }
 
+/// The slot a number the boot control gave names.
+fn finish_active(number: i32) -> Result<Slot> {
+    match number {
+        0 => Ok(Slot::A),
+        1 => Ok(Slot::B),
+        other => bail!("the boot control says slot {other} starts next"),
+    }
+}
+
+/// Whether `error` is one of the answers a service gives when it simply has
+/// no `getActiveBootSlot`, rather than a real failure of the call.
+fn lacks_get_active(error: &anyhow::Error) -> bool {
+    let said = format!("{error:#}");
+    NO_GET_ACTIVE.iter().any(|code| said.contains(&code.to_string()))
+}
+
 impl<'a> BootControl<'a> {
     /// Reach the running boot control: the newer kind through `binder`
     /// where the phone describes one, the older kind through `hardware`
-    /// otherwise. Say so where it is not running.
+    /// otherwise. Say so where it is not running. Only a directory that
+    /// plainly says "yes" earns the newer kind: no answer, no directory,
+    /// or a numbering it will not take all fall through to the older
+    /// kind, the same way the key service chooses (see `keyservice.rs`),
+    /// because the HIDL service can be registered where the directory
+    /// cannot describe it.
     pub fn open(binder: &'a Binder, hardware: &'a Binder) -> Result<BootControl<'a>> {
         let not_running = |name: &str| format!("{name} is not running; the phone's boot control has to be started first");
-        if service::declared(binder, SERVICE)? {
-            let control = service::find(binder, SERVICE)?.with_context(|| not_running(SERVICE))?;
-            return Ok(BootControl::Newer(control));
+        match service::declared(binder, SERVICE) {
+            Ok(true) => {
+                let control = service::find(binder, SERVICE)?.with_context(|| not_running(SERVICE))?;
+                Ok(BootControl::Newer(control))
+            }
+            Ok(false) | Err(_) => {
+                // The older kind is registered under the version it was built
+                // as, which differs from phone to phone (odin only registers
+                // @1.1, never @1.2); each version's methods are called by the
+                // name of the version they came with, so whichever answers is
+                // taken.
+                for version in [HARDWARE_SERVICE, MERGE, FIRST] {
+                    if let Some(handle) = hidl::find(hardware, version, INSTANCE)? {
+                        return Ok(BootControl::Older(handle));
+                    }
+                }
+                bail!("{HARDWARE_SERVICE} is not running; the phone's boot control has to be started first")
+            }
         }
-        let control = hidl::find(hardware, HARDWARE_SERVICE, INSTANCE)?.with_context(|| not_running(HARDWARE_SERVICE))?;
-        Ok(BootControl::Older(control))
     }
 
     /// The slot the bootloader starts next.
     pub fn active(&self) -> Result<Slot> {
         let number = match self {
             BootControl::Newer(c) => newer(c, GET_ACTIVE, |_| {}, |r| r.i32()),
-            BootControl::Older(c) => older(c, HARDWARE_SERVICE, ACTIVE, |_| {}, |r| r.i32()),
+            BootControl::Older(c) => {
+                // The version that tells which slot starts next differs from
+                // phone to phone; whichever answers is taken. Some @1.1
+                // services (odin's among them) have no getActiveBootSlot at
+                // all and answer one of `NO_GET_ACTIVE` for it; the slot the
+                // phone runs from is then the best there is.
+                let mut last = None;
+                for interface in [HARDWARE_SERVICE, MERGE, FIRST] {
+                    match older(c, interface, ACTIVE, |_| {}, |r| r.i32()) {
+                        Ok(number) => return finish_active(number),
+                        Err(e) => last = Some(e),
+                    }
+                }
+                if let Some(e) = last.filter(|e| !lacks_get_active(e)) {
+                    return Err(e).context("ask which slot starts next");
+                }
+                // getActiveBootSlot is not served, so the fallback runs in
+                // three steps: QTI's boot control keeps the slot it was
+                // told in the boot disk's GPT instead (a two-state diff on
+                // the real device showed the GPT changing across a switch
+                // while misc stayed still), and that is asked first; where
+                // the GPT says nothing or cannot be read, the booted slot
+                // is the best there is — the bootloader last started it,
+                // and will start it again unless something switched it
+                // while the phone ran.
+                if let Ok(Some(slot)) = crate::gpt::active_from_gpt() {
+                    return Ok(slot);
+                }
+                return crate::current_slot()?.context("the phone says no slot runs from it");
+            }
         }
         .context("ask which slot starts next")?;
-        match number {
-            0 => Ok(Slot::A),
-            1 => Ok(Slot::B),
-            other => bail!("the boot control says slot {other} starts next"),
-        }
+        finish_active(number)
     }
 
     /// What it holds of the slots now.

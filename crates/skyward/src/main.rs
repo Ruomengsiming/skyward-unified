@@ -526,12 +526,21 @@ fn main() -> Result<()> {
         #[cfg(target_os = "android")]
         Cmd::Service { name } => {
             let binder = skyward_binder::driver::Binder::open()?;
-            let described = if skyward_binder::service::declared(&binder, &name)? { "described" } else { "not described" };
             let running = match skyward_binder::service::find(&binder, &name)? {
                 Some(_) => "registered",
                 None => "not registered",
             };
-            println!("{name} is {described} and {running}");
+            // A directory that will not answer at all — its numbering may
+            // not match what this build's sdk suggests — must not stop the
+            // diagnostic: say so and still report whether it runs.
+            match skyward_binder::service::declared(&binder, &name) {
+                Ok(true) => println!("{name} is described and {running}"),
+                Ok(false) => println!("{name} is not described and {running}"),
+                Err(e) => {
+                    println!("is {name} declared: the directory would not answer ({e:#})");
+                    println!("{name} is {running}");
+                }
+            }
             Ok(())
         }
         #[cfg(target_os = "android")]

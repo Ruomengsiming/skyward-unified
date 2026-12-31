@@ -154,16 +154,26 @@ pub enum Gatekeeper<'a> {
 impl<'a> Gatekeeper<'a> {
     /// Reach the running credential service: the newer kind through
     /// `binder` where the phone describes one, the older kind through
-    /// `hardware` otherwise. Say so where it is not running.
+    /// `hardware` otherwise. Say so where it is not running. Only a
+    /// directory that plainly says "yes" earns the newer kind: no answer,
+    /// no directory, or a numbering it will not take all fall through to
+    /// the older kind, the same way the boot control chooses (see
+    /// `skyward-vab`'s `boot.rs`) and the key service before both (see
+    /// `keyservice.rs`), because the HIDL service can be registered where
+    /// the directory cannot describe it.
     pub fn open(binder: &'a skyward_binder::driver::Binder, hardware: &'a skyward_binder::driver::Binder) -> Result<Gatekeeper<'a>> {
         use skyward_binder::{hidl, service};
         let not_running = |name: &str| format!("{name} is not running; the phone's credential service has to be started first");
-        if service::declared(binder, SERVICE)? {
-            let device = service::find(binder, SERVICE)?.with_context(|| not_running(SERVICE))?;
-            return Ok(Gatekeeper::Newer(device));
+        match service::declared(binder, SERVICE) {
+            Ok(true) => {
+                let device = service::find(binder, SERVICE)?.with_context(|| not_running(SERVICE))?;
+                Ok(Gatekeeper::Newer(device))
+            }
+            Ok(false) | Err(_) => {
+                let device = hidl::find(hardware, HARDWARE_SERVICE, INSTANCE)?.with_context(|| not_running(HARDWARE_SERVICE))?;
+                Ok(Gatekeeper::Older(device))
+            }
         }
-        let device = hidl::find(hardware, HARDWARE_SERVICE, INSTANCE)?.with_context(|| not_running(HARDWARE_SERVICE))?;
-        Ok(Gatekeeper::Older(device))
     }
 
     /// What the service says it serves. This changes nothing and takes no

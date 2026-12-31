@@ -5,6 +5,7 @@
 use crate::parcel::Parcel;
 #[cfg(target_os = "android")]
 use crate::status;
+#[cfg(target_os = "android")]
 use anyhow::{Context, Result};
 
 /// The directory every program registers with and looks things up in.
@@ -41,12 +42,102 @@ fn methods_of(sdk: u32) -> Methods {
     }
 }
 
+/// The two numberings the directory might keep: the one `sdk` suggests
+/// first, then the other one. The sdk says which version this recovery was
+/// built as, but the directory numbers its methods from its own build, so
+/// the guess can be one branch off — a recovery's own `isDeclared` is
+/// known not to answer the way the numbering the sdk implies expects (see
+/// the note in `skyward`'s `secure.rs`). Both branches are worth a try
+/// before any caller gives up on the directory.
+fn primary_and_alternate(sdk: u32) -> (Methods, Methods) {
+    // Any sdk below the first version that declares the lookups takes the
+    // older branch, so one below that version names the older branch.
+    let older = methods_of(LOOKUPS_DECLARED - 1);
+    let newer = methods_of(LOOKUPS_DECLARED);
+    match methods_of(sdk) == newer {
+        true => (newer, older),
+        false => (older, newer),
+    }
+}
+
+/// How `driver.rs` words a transaction the driver itself failed, which is
+/// what an unknown transaction number looks like from out here: the
+/// directory never saw a method at that number, rather than answering it.
+const DRIVER_FAILED: &str = "driver with error";
+
+/// Whether `error` is the driver failing the transaction outright, the
+/// way it reports UNKNOWN_TRANSACTION. A directory that knows the number
+/// answers instead — true or false alike — and a directory that is gone
+/// says so differently, so only this wording means "try the other
+/// numbering".
+fn is_wrong_numbering(error: &anyhow::Error) -> bool {
+    format!("{error:#}").contains(DRIVER_FAILED)
+}
+
 /// The recovery's own version, which its property files give.
 const SDK: &str = "ro.build.version.sdk";
 
-fn methods() -> Result<Methods> {
+/// Ask the directory whether it describes its own name, numbered by
+/// `number`. The directory always describes itself, so any answer — true
+/// or false alike — means the directory has a method at that number; only
+/// a driver failure means the number is one it does not know.
+#[cfg(target_os = "android")]
+fn describes_with(binder: &crate::driver::Binder, number: Methods) -> Result<bool> {
+    let directory = binder.directory()?;
+    let mut call = Parcel::call(DIRECTORY);
+    call.string(DIRECTORY);
+    let what = format!("ask whether {DIRECTORY} is described");
+    let reply = directory.transact(number.is_declared, &call).with_context(|| what.clone())?;
+    let mut read = reply.read();
+    status::ok(&mut read).with_context(|| what.clone())?;
+    read.bool().with_context(|| what)
+}
+
+// The numbering this thread found the directory to answer by. Binder
+// state is thread-bound, so a numbering that worked on this thread's
+// handle is the directory's numbering, and the probe need run only once
+// per thread. A probe that failed for any reason other than both numbers
+// being refused is left out of the cache, so the next call tries again.
+#[cfg(target_os = "android")]
+thread_local! {
+    static NUMBERING: std::cell::RefCell<Option<Methods>> = const { std::cell::RefCell::new(None) };
+}
+
+/// How the directory reachable through `binder` numbers its methods: the
+/// guess from the sdk unless a probe shows otherwise. The probe asks with
+/// the sdk's number first and, if the driver fails that transaction, with
+/// the other numbering; either a plain answer settles it. If the driver
+/// fails both, the sdk's guess is kept anyway — its other numbers may
+/// still be the directory's — and cached, so each call meets the
+/// directory's own answer for its own number instead of a probe error
+/// standing in for it.
+#[cfg(target_os = "android")]
+fn methods(binder: &crate::driver::Binder) -> Result<Methods> {
+    if let Some(found) = NUMBERING.with(|numbering| *numbering.borrow()) {
+        return Ok(found);
+    }
     let sdk = skyward_sys::prop(SDK).with_context(|| format!("the recovery says no {SDK}"))?;
-    Ok(methods_of(sdk.parse().with_context(|| format!("{SDK} is {sdk:?}"))?))
+    let sdk: u32 = sdk.parse().with_context(|| format!("{SDK} is {sdk:?}"))?;
+    let (primary, alternate) = primary_and_alternate(sdk);
+    match describes_with(binder, primary) {
+        Ok(_) => {
+            NUMBERING.with(|numbering| *numbering.borrow_mut() = Some(primary));
+            return Ok(primary);
+        }
+        Err(e) if is_wrong_numbering(&e) => {}
+        Err(e) => return Err(e),
+    }
+    match describes_with(binder, alternate) {
+        Ok(_) => {
+            NUMBERING.with(|numbering| *numbering.borrow_mut() = Some(alternate));
+            Ok(alternate)
+        }
+        Err(e) if is_wrong_numbering(&e) => {
+            NUMBERING.with(|numbering| *numbering.borrow_mut() = Some(primary));
+            Ok(primary)
+        }
+        Err(e) => Err(e),
+    }
 }
 
 /// Every dump priority a service can register at, and the one a service
@@ -87,7 +178,7 @@ pub fn find<'a>(binder: &'a crate::driver::Binder, name: &str) -> Result<Option<
     let directory = binder.directory()?;
     let mut call = Parcel::call(DIRECTORY);
     call.string(name);
-    let reply = directory.transact(methods()?.check_service, &call).with_context(|| format!("look up {name}"))?;
+    let reply = directory.transact(methods(binder)?.check_service, &call).with_context(|| format!("look up {name}"))?;
     let mut read = reply.read();
     status::ok(&mut read).with_context(|| format!("look up {name}"))?;
     match read.object().with_context(|| format!("read what the directory answered for {name}"))? {
@@ -108,7 +199,7 @@ pub fn add(binder: &crate::driver::Binder, name: &str, number: u64) -> Result<()
     call.object(number);
     call.bool(false);
     call.i32(DUMP_PRIORITY_DEFAULT);
-    let reply = directory.transact(methods()?.add_service, &call).with_context(|| format!("register {name}"))?;
+    let reply = directory.transact(methods(binder)?.add_service, &call).with_context(|| format!("register {name}"))?;
     status::ok(&mut reply.read()).with_context(|| format!("register {name}"))
 }
 
@@ -119,7 +210,7 @@ pub fn names(binder: &crate::driver::Binder) -> Result<Vec<String>> {
     let directory = binder.directory()?;
     let mut call = Parcel::call(DIRECTORY);
     call.i32(DUMP_PRIORITY_ALL);
-    let reply = directory.transact(methods()?.list_services, &call).context("list what has registered")?;
+    let reply = directory.transact(methods(binder)?.list_services, &call).context("list what has registered")?;
     let mut read = reply.read();
     status::ok(&mut read).context("list what has registered")?;
     let count = read.i32().context("read how many have registered")?;
@@ -151,7 +242,7 @@ pub fn declared(binder: &crate::driver::Binder, name: &str) -> Result<bool> {
     let directory = binder.directory()?;
     let mut call = Parcel::call(DIRECTORY);
     call.string(name);
-    let reply = directory.transact(methods()?.is_declared, &call).with_context(|| format!("ask whether {name} is described"))?;
+    let reply = directory.transact(methods(binder)?.is_declared, &call).with_context(|| format!("ask whether {name} is described"))?;
     let mut read = reply.read();
     status::ok(&mut read).with_context(|| format!("ask whether {name} is described"))?;
     read.bool().with_context(|| format!("read whether {name} is described"))
@@ -171,5 +262,36 @@ mod tests {
         assert_eq!(methods_of(35), methods_of(33));
         assert_eq!(methods_of(36), Methods { check_service: 3, add_service: 5, list_services: 6, is_declared: 9 }, "the 17 Ultra's recovery");
         assert_eq!(methods_of(37), methods_of(36));
+    }
+
+    /// The alternate numbering is always the branch the sdk's guess did
+    /// not take, whichever side of Android 16 the guess falls on, so the
+    /// probe covers both numberings the directory could be keeping.
+    #[test]
+    fn the_alternate_numbering_is_the_branch_the_sdk_guess_did_not_take() {
+        let (primary, alternate) = primary_and_alternate(34);
+        assert_eq!(primary, methods_of(34), "sdk 34 guesses the older numbering");
+        assert_eq!(alternate, methods_of(36), "the alternate is the newer numbering");
+        let (primary, alternate) = primary_and_alternate(36);
+        assert_eq!(primary, methods_of(36), "sdk 36 guesses the newer numbering");
+        assert_eq!(alternate, methods_of(34), "the alternate is the older numbering");
+    }
+
+    /// Only the driver failing the transaction outright — how
+    /// UNKNOWN_TRANSACTION reaches this code — counts as the number being
+    /// wrong; a dead directory or a refusal by the driver for another
+    /// reason must not send the probe down the other numbering.
+    #[test]
+    fn only_a_transaction_the_driver_itself_failed_counts_as_a_wrong_numbering() {
+        let unknown = anyhow::anyhow!(
+            "ask whether android.os.IServiceManager is described: the call failed in the driver with error -2147483647"
+        );
+        assert!(is_wrong_numbering(&unknown), "UNKNOWN_TRANSACTION is the numbering mismatch the probe looks for");
+        let gone = anyhow::anyhow!("look up x: the other side is gone");
+        assert!(!is_wrong_numbering(&gone), "a directory that is gone is not a numbering mismatch");
+        let refused = anyhow::anyhow!("look up x: the driver refused the call");
+        assert!(!is_wrong_numbering(&refused), "a driver refusal without an error code is not this failure");
+        let answered_no = anyhow::anyhow!("read whether x is described: the parcel held no boolean");
+        assert!(!is_wrong_numbering(&answered_no), "a malformed answer means the number was right");
     }
 }

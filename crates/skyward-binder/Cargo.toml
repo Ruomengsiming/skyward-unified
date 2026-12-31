@@ -9,5 +9,9 @@ workspace = true
 
 [dependencies]
 anyhow = { workspace = true }
+
+# Only the phone's build reaches the driver (and, through it, libc) and
+# the properties the directory's numbering probe reads.
+[target.'cfg(target_os = "android")'.dependencies]
 libc = { workspace = true }
 skyward-sys = { path = "../skyward-sys" }

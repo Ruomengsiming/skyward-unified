@@ -17,6 +17,23 @@ fi
 : "${SKYWARD_ODIN_PACK:?set SKYWARD_ODIN_PACK in scripts/rebuild_local.env (path to odin_pack.py)}"
 : "${SKYWARD_ODIN_LIBS:?set SKYWARD_ODIN_LIBS in scripts/rebuild_local.env (odin-pack libs directory)}"
 
+# A local build authenticates its update checks: skyward-net reads
+# SKYWARD_GITHUB_TOKEN at compile time, so it has to be in the environment
+# of the cargo build. The token itself stays outside the repository; only
+# the path to it is named in the local env file. Without the file the
+# build still goes through, and its update checks ask anonymously.
+if [ -n "${SKYWARD_GITHUB_TOKEN_FILE:-}" ]; then
+  SKYWARD_GITHUB_TOKEN="$(tr -d '\r\n' < "$SKYWARD_GITHUB_TOKEN_FILE")"
+  if [ -z "$SKYWARD_GITHUB_TOKEN" ]; then
+    echo "no GitHub token in $SKYWARD_GITHUB_TOKEN_FILE" >&2
+    exit 1
+  fi
+  export SKYWARD_GITHUB_TOKEN
+  echo "update checks: authenticated"
+else
+  echo "warning: SKYWARD_GITHUB_TOKEN_FILE unset in rebuild_local.env; update checks will be anonymous" >&2
+fi
+
 export PATH="$HOME/.cargo/bin:$PATH"
 export ANDROID_NDK_HOME="${ANDROID_NDK_HOME:-$HOME/android-ndk-r29}"
 export ANDROID_NDK_ROOT="$ANDROID_NDK_HOME"

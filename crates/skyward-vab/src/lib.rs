@@ -6,6 +6,10 @@ use std::path::Path;
 
 #[cfg(target_os = "android")]
 pub mod boot;
+// Only the phone's boot control asks it, and only a host test parses a
+// fixture of it: kept out of any other build so it is not left unused.
+#[cfg(any(test, target_os = "android"))]
+mod gpt;
 mod partitions;
 pub mod snapshots;
 
