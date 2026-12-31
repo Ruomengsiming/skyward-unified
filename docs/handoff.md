@@ -201,7 +201,30 @@
 
 ---
 
-## 七、历史：2026-12-22 收工时（以下蜂窝结论已作废）
+## 七、2026-12-31 交接：odin 重启页「槽位→下次启动」已修复（真机验收）
+
+1. **AIDL isDeclared 事务码与设备 servicemanager 编号不匹配**（`secure.rs` 早有已知注释）→
+   `skyward-binder/src/service.rs` 编号自探测（金丝雀+线程缓存）；`boot.rs`/`gatekeeper.rs` 的
+   `declared` 非明确 `Ok(true)` 一律回退 HIDL（与 keymint 同策略）。
+2. **HIDL 只找 @1.2，odin 只注册 @1.1** → `hidl::find` 逐版本下降 @1.2→@1.1→@1.0。
+3. **`getActiveBootSlot` 是 @1.2 才有的方法**（AOSP .hal 核实）→ `active()` 逐版本尝试后错误码
+   ∈ [-74, -2147483647] 时走根治读取：QTI 的 `libboot_control_qti` 把槽位状态写进 **boot 所在盘的
+   GPT**（真机两态 diff：切槽只改 sde 的 GPT、misc 全程零变化）——`skyward-vab/src/gpt.rs` 解析
+   GPT 头与分区条目，`boot_a` 条目 attributes 的 **bit50** 置位=A、清零=B；GPT 读不到才兜底当前
+   启动槽。重启前 UI 与 CLI 即为新槽（进程无关），无需任何进程内状态。
+
+蓝本=旧仓 `F:\DevCache\skyward_new` 的 `skyward-vab/src/boot.rs`（odin 双槽历史实现，重构时丢失，
+其 current_slot 回退已升级为 GPT 读取）；旧仓 start_system 的 `current.other()` 固定槽位模型**未**
+移植（测试期约定已稳定；统一仓切槽走 `systems::Event::Switched`）。真机验收：重启页「下次启动=
+B（当前）」；槽位页双槽明细 + 滑动切换正常；**切到 A 后未重启即 `skyward slot` 显示 `next _a`、
+重启页显示 A（肉眼确认）**；重启后 `slot_suffix=_a` 落位一致。镜像：odin
+`57edf906d399d05aaca9ab113d88281b6853066aaaf204ffc0f243d0aa97a263`（已刷 boot_a+boot_b 双槽，
+刷前备份 `out/backup/`；带 SKYWARD_GITHUB_TOKEN，检查更新已认证）、xuanyuan
+`a92df2e6bc84d21d27766821ae80e0a5ca3cb7b191ca7c9deb01491442899540`（未刷）。
+
+---
+
+## 八、历史：2026-12-22 收工时（以下蜂窝结论已作废）
 
 > 保留只为来龙去脉。**全部已被 2026-12-26 的结论取代**，读 [cellular-conclusion.md](cellular-conclusion.md)。
 

@@ -131,6 +131,20 @@ loss 0%**；`rmnet_skyward` rx 0→5（420 B）、tx→16、txDropped 0；modem 
 936 B、rx 5 包 / 420 B。根因与修复见 [cellular-conclusion.md](cellular-conclusion.md) §2.5，
 摘录见 [cellular-key-logs.md](cellular-key-logs.md)。
 
+## 8. odin 重启页「槽位→下次启动」读取（2026-12-31）
+
+现象：重启页「槽位→下次启动」一直显示**无法读取**。三层修复：① AIDL `isDeclared` 事务码与设备
+servicemanager 编号不匹配（`secure.rs` 早有已知注释）→ `skyward-binder/src/service.rs` 编号自探测
+（金丝雀+线程缓存），`boot.rs`/`gatekeeper.rs` 的 `declared` 非明确 `Ok(true)` 一律回退 HIDL；
+② HIDL 只找 @1.2 而 odin 只注册 @1.1 → `hidl::find` 逐版本下降 @1.2→@1.1→@1.0；③
+`getActiveBootSlot` 是 @1.2 才有的方法（AOSP .hal 核实）→ 逐版本尝试失败后改读 **QTI 写在 boot 盘
+GPT 里的槽位状态**（真机两态 diff 取证：切槽只改 sde 的 GPT；`skyward-vab/src/gpt.rs` 按 `boot_a`
+条目 attributes bit50 判 A/B），读不到才兜底当前启动槽。真机结果：重启页「下次启动=B（当前）」；
+槽位页双槽明细 + 滑动切换正常；**切到 A 后未重启即 `skyward slot` 输出 `next _a`、重启页显示 A，
+重启后 `slot_suffix=_a` 一致**（重启前读数为根治前做不到的）。镜像 odin
+`57edf906d399d05aaca9ab113d88281b6853066aaaf204ffc0f243d0aa97a263`（已刷双槽，备份在
+`out/backup/`）、xuanyuan `a92df2e6…`（未刷）。详见 [handoff.md](handoff.md) §7。
+
 ## 尚未验证的部分
 
 1. **Magisk/SukiSU 的完整 round-trip**：`boot_patch.sh` 对真实 `init_boot_a` 打补丁写回、以及
